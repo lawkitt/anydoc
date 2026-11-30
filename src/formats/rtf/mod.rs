@@ -704,8 +704,7 @@ struct Parser<'a> {
     counters: Counters,
     table: TableState,
     boxes: Vec<BoxFrame>,
-    /// The table depth of the cell the first content in `inlines` was read
-    /// in.
+    /// The table depth of the deepest cell `inlines` was read in.
     text_cell: Option<usize>,
     dest: Destinations,
     assets: crate::shared::assets::AssetSink,
@@ -802,6 +801,7 @@ impl<'a> Parser<'a> {
         }
         self.flush_pending();
         self.finish_math();
+        self.text_read(self.state);
         while !self.boxes.is_empty() {
             self.close_group()?;
         }
@@ -843,7 +843,7 @@ impl<'a> Parser<'a> {
             let outside = std::mem::replace(&mut self.state, inside);
             let anchor = self.close_box()?;
             self.state = if popped.is_some() { outside } else { anchor };
-            self.text_read(self.state);
+            self.text_read(anchor);
         }
         Ok(())
     }
@@ -1261,6 +1261,7 @@ impl<'a> Parser<'a> {
     /// tables goes into the cell, and the paragraph it is anchored in goes on.
     fn close_box(&mut self) -> Result<CharState, ConvertError> {
         let Some(frame) = self.boxes.pop() else { return Ok(self.state) };
+        self.text_read(self.state);
         // The rest of the text is the box's last paragraph, unless it is in
         // an open row of a table in the box.
         let mut after = std::mem::take(&mut self.inlines);
@@ -1287,12 +1288,12 @@ impl<'a> Parser<'a> {
         Ok(frame.anchor)
     }
 
-    /// Content may have been added to the paragraph in `state`: its first
-    /// says which cell the paragraph is in, however the groups it is written
-    /// in end. A note's own content doesn't.
+    /// The paragraph's content so far was read, or a group of it closed, in
+    /// `state`: it is in the deepest cell any of that names, however the
+    /// groups it is written in end. A note's own content names none.
     fn text_read(&mut self, state: CharState) {
-        if self.text_cell.is_none() && state.note.is_none() && !inlines_are_empty(&self.inlines) {
-            self.text_cell = state.cell_depth();
+        if state.note.is_none() && !inlines_are_empty(&self.inlines) {
+            self.text_cell = self.text_cell.max(state.cell_depth());
         }
     }
 

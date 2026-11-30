@@ -380,6 +380,31 @@ fn rtf_cases() -> Vec<Case> {
             kept,
         ),
         case(
+            r"text before its \intbl in a deleted cell left open",
+            &left_open(r"\pard Marisol\intbl"),
+            kept,
+        ),
+        case(
+            r"text before its \intbl in a deleted cell left open, in a group",
+            &left_open(r"{\pard Marisol\intbl}"),
+            kept,
+        ),
+        case(
+            r"text of a group of its own paragraph in a deleted cell left open",
+            &left_open(r"\pard\intbl {\pard\plain Marisol} Quenby"),
+            kept,
+        ),
+        case(
+            r"an object result of its cell's group in a deleted cell left open",
+            &left_open(r"{\pard\intbl \object{\*\objdata 00}\result \pard Marisol}"),
+            kept,
+        ),
+        case(
+            r"an unclosed equation in a deleted cell left open",
+            r"\trowd\cellx3000\cellx6000\pard\intbl Live text\cell Kept{\shp{\*\shpinst{\shptxt \trowd\cellx2000\cldel\cellx4000{\pard\intbl Box live\cell}{\pard\intbl \mmath{\*\moMath{\mr Marisol}}",
+            &["Live text", "Kept", "Box live"],
+        ),
+        case(
             r"nested text of no row in a deleted cell left open",
             &left_open(r"\pard\intbl\itap2 Marisol{\footnote Quenby}"),
             kept,
