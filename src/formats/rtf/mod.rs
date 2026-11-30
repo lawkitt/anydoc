@@ -855,7 +855,9 @@ impl<'a> Parser<'a> {
             self.state = self.close_box()?;
         }
         if popped.is_some() {
-            self.state = outside;
+            // What the group added to the paragraph around the box.
+            let group = std::mem::replace(&mut self.state, outside);
+            self.group_read(group, self.state);
         }
         Ok(())
     }
