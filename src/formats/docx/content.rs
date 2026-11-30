@@ -468,8 +468,13 @@ impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
                     let (content, attachments) = split_pieces(inner.finish());
                     match target {
                         // A link whose whole label is hidden text is hidden
-                        // too: an empty label would render its URL.
+                        // too, and one whose whole label was deleted is
+                        // deleted: an empty label would render its URL.
                         Some(_) if hidden_label && inlines_are_empty(&content) => {}
+                        Some(_)
+                            if super::deleted::holds_deletion(child)
+                                && inlines_are_empty(&content)
+                                && attachments.is_empty() => {}
                         // An empty label still keeps a resolved target: the
                         // renderer shows the URL as the link text.
                         Some(target) => self.push(Inline::Link { content, target }),
@@ -945,10 +950,8 @@ struct TcInfo<'e> {
     row_span: usize,
     /// vMerge continuation: this position belongs to the origin above.
     covered: bool,
-    /// Deleted as a tracked change (`w:cellDel`): it keeps its grid
-    /// position, so merges and the columns after it stay where they are,
-    /// but none of its text (lawkitt/mdoc#395).
-    deleted: bool,
+    /// The origin (row and cell in the matrix) that covers it.
+    origin: Option<(usize, usize)>,
 }
 
 impl TcInfo<'_> {
@@ -960,7 +963,7 @@ impl TcInfo<'_> {
             col_span: 1,
             row_span: 1,
             covered: false,
-            deleted: false,
+            origin: None,
         }
     }
 }
@@ -974,10 +977,9 @@ fn grid_filler(trpr: Option<&Element>, name: &str) -> usize {
         .min(1000)
 }
 
-pub(super) fn parse_table(tbl: &Element, ctx: &Ctx) -> Result<Vec<Block>, ConvertError> {
-    // Collect the raw cell matrix first so vertical merges can be resolved
-    // into row spans before the grid is built. gridBefore/gridAfter filler
-    // materializes as empty cells so every cell keeps its grid column.
+/// A table's raw cells with their merges resolved. gridBefore/gridAfter
+/// filler materializes as empty cells so every cell keeps its grid column.
+fn cell_matrix(tbl: &Element) -> Vec<Vec<TcInfo<'_>>> {
     let mut matrix: Vec<Vec<TcInfo>> = Vec::new();
     for tr in tbl.find_all(ns::W, "tr") {
         let trpr = tr.find(ns::W, "trPr");
@@ -989,14 +991,14 @@ pub(super) fn parse_table(tbl: &Element, ctx: &Ctx) -> Result<Vec<Block>, Conver
     }
     // Active vertical-merge chains by grid column.
     let mut active: HashMap<usize, (usize, usize)> = HashMap::new();
-    let rows_len = matrix.len();
-    for r in 0..rows_len {
+    for r in 0..matrix.len() {
         let mut col = 0usize;
         let mut next_active: Vec<(usize, (usize, usize))> = Vec::new();
         for i in 0..matrix[r].len() {
             let (covered, span) = (matrix[r][i].covered, matrix[r][i].col_span);
             if covered {
                 if let Some(&(orow, oidx)) = active.get(&col) {
+                    matrix[r][i].origin = Some((orow, oidx));
                     matrix[orow][oidx].row_span += 1;
                     for c in col..col + span {
                         next_active.push((c, (orow, oidx)));
@@ -1013,6 +1015,32 @@ pub(super) fn parse_table(tbl: &Element, ctx: &Ctx) -> Result<Vec<Block>, Conver
         }
         active = next_active.into_iter().collect();
     }
+    matrix
+}
+
+/// Whether a cell is marked deleted as a tracked change (`w:cellDel`).
+pub(super) fn cell_del(tc: &Element) -> bool {
+    tc.find(ns::W, "tcPr").is_some_and(|p| p.find(ns::W, "cellDel").is_some())
+}
+
+/// A table's deleted cells: each `w:cellDel` cell, and each continuation
+/// merged into one, which shows as part of it.
+pub(super) fn deleted_cells(tbl: &Element) -> Vec<&Element> {
+    let matrix = cell_matrix(tbl);
+    let mut out = Vec::new();
+    let origin_deleted = |tc: &TcInfo| tc.elem.is_some_and(cell_del);
+    for tc in matrix.iter().flatten() {
+        let deleted = origin_deleted(tc)
+            || tc.origin.is_some_and(|(row, cell)| origin_deleted(&matrix[row][cell]));
+        let merged = tc.merged.iter().filter(|merged| deleted || cell_del(merged));
+        out.extend(tc.elem.filter(|_| deleted).into_iter().chain(merged.copied()));
+    }
+    out
+}
+
+pub(super) fn parse_table(tbl: &Element, ctx: &Ctx) -> Result<Vec<Block>, ConvertError> {
+    let matrix = cell_matrix(tbl);
+    let rows_len = matrix.len();
 
     // tblHeader is ST_OnOff: an explicit false value is not a header row.
     let header_rows = tbl
@@ -1136,9 +1164,6 @@ fn collect_row_cells<'e>(parent: &'e Element, cells: &mut Vec<TcInfo<'e>>) {
         match child.local.as_str() {
             "tc" => {
                 let tcpr = child.find(ns::W, "tcPr");
-                // A cell deleted as a tracked change keeps its place, empty
-                // (lawkitt/mdoc#395).
-                let deleted = tcpr.is_some_and(|p| p.find(ns::W, "cellDel").is_some());
                 let covered = tcpr
                     .and_then(|p| p.find(ns::W, "vMerge"))
                     .is_some_and(|v| !matches!(v.attr(ns::W, "val"), Some("restart")));
@@ -1153,25 +1178,21 @@ fn collect_row_cells<'e>(parent: &'e Element, cells: &mut Vec<TcInfo<'e>>) {
                 let hmerge_cont = tcpr
                     .and_then(|p| p.find(ns::W, "hMerge"))
                     .is_some_and(|h| !matches!(h.attr(ns::W, "val"), Some("restart")));
-                // A continuation of a deleted origin, or a deleted
-                // continuation, widens the origin with none of its text.
                 if hmerge_cont
                     && let Some(prev) = cells.last_mut()
                     && !prev.covered
                 {
                     prev.col_span += col_span;
-                    if !prev.deleted && !deleted {
-                        prev.merged.push(child);
-                    }
+                    prev.merged.push(child);
                     continue;
                 }
                 cells.push(TcInfo {
-                    elem: (!deleted).then_some(child),
+                    elem: Some(child),
                     merged: Vec::new(),
                     col_span,
                     row_span: 1,
                     covered,
-                    deleted,
+                    origin: None,
                 });
             }
             "sdt" => {

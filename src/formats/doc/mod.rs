@@ -1127,7 +1127,7 @@ impl Assembler {
             return Ok(());
         }
         let rows = std::mem::take(table_rows).into_iter().map(DocRow::into_grid_row).collect();
-        if let Some(block) = build_edge_table(rows)? {
+        if let Some(block) = build_edge_table(rows, &mut Vec::new())? {
             blocks.push(block);
         }
         Ok(())
@@ -1161,6 +1161,8 @@ impl DocRow {
                     vmerge_first: tc.vert_restart,
                     vmerge_cont: tc.vert_cont,
                     right,
+                    // Deleted cell text is left out run by run.
+                    deleted: false,
                 };
                 (blocks, prop)
             })
