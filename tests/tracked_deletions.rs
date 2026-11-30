@@ -225,7 +225,291 @@ fn rtf_cases() -> Vec<Case> {
     };
     let text: &[&str] = &["Live text"];
     let both: &[&str] = &["Live text", "Live note"];
+    // lawkitt/mdoc#1446: a text box anchored in a deleted cell is in it.
+    let in_box = |text: &str| {
+        format!(r"{{\shp{{\*\shpinst{{\sp{{\sn fHidden}}{{\sv 0}}}}{{\shptxt {text}}}}}}}")
+    };
+    let rows = r"\trowd\cellx3000\cellx6000\pard\intbl Head\cell Row\cell\row";
+    let gone = |content: &str| {
+        format!(
+            r"{rows}\trowd\cellx3000\cldel\cellx6000\cellx9000\pard\intbl Live text{{\footnote Live note}}\cell {content}\cell Last live\cell\row\pard After\par"
+        )
+    };
+    // The second cell of a table in a box in a live cell, deleted and left
+    // open, holding `content`.
+    let left_open = |content: &str| {
+        let open = in_box(&format!(
+            r"\trowd\cellx2000\cldel\cellx4000{{\pard\intbl Box live\cell}}{content}"
+        ));
+        format!(
+            r"{rows}\trowd\cellx3000\cellx6000\pard\intbl Live text\cell Kept{open}\cell\row\pard After\par"
+        )
+    };
+    let kept: &[&str] = &["Head", "Live text", "Kept", "Box live", "After"];
+    let around: &[&str] =
+        &["Head", "Row", "| Live text[^1] |  | Last live |", "Live note", "After"];
     vec![
+        case(
+            r"a text box in a \cldel cell",
+            &gone(&format!("Marisol{} Quenby", in_box(r"\pard\plain Quenby\par"))),
+            around,
+        ),
+        case(
+            r"a text box with no paragraph mark in a \cldel cell",
+            &gone(&format!("Marisol{} Quenby", in_box(r"\pard\plain Quenby"))),
+            around,
+        ),
+        case(
+            r"several text boxes in a \cldel cell, one in another",
+            &gone(&format!(
+                "Marisol{}{} Quenby\\par Marisol",
+                in_box(r"\pard\plain Quenby\par Marisol\par"),
+                in_box(&format!(r"\pard\plain Quenby{} Marisol\par", in_box(r"\pard Quenby\par")))
+            )),
+            around,
+        ),
+        case(
+            r"notes in and beside a text box in a \cldel cell",
+            &gone(&format!(
+                r"Marisol{{\footnote Quenby}}{}{{\footnote\ftnalt Quenby}}",
+                in_box(r"\pard\plain Marisol{\footnote Quenby}\par")
+            )),
+            around,
+        ),
+        case(
+            r"a table in a text box in a \cldel cell",
+            &gone(&format!(
+                "Marisol{} Quenby",
+                in_box(
+                    r"\pard Quenby\par\trowd\cellx2000\cellx4000\pard\intbl Marisol\cell Quenby{\footnote Quenby}\cell\row\pard Marisol\par"
+                )
+            )),
+            around,
+        ),
+        case(
+            r"an object result with paragraphs in a \cldel cell",
+            &gone(
+                r"Marisol{\object\objemb{\*\objdata 00}{\result \pard\plain Quenby\par Marisol}} Quenby",
+            ),
+            around,
+        ),
+        case(
+            r"a text box in a cell whose \cldel comes after its text",
+            &format!(
+                r"{rows}\pard\intbl Live text\cell Marisol{} Quenby\cell{{\trowd\cellx3000\cldel\cellx6000\row}}\pard After\par",
+                in_box(r"\pard\plain Quenby{\footnote Quenby}\par")
+            ),
+            &["Head", "| Live text |  |", "After"],
+        ),
+        case(
+            r"a text box in a nested cell whose \cldel comes after its text",
+            &format!(
+                r"{rows}\trowd\cellx9000\pard\intbl Live text\par\pard\intbl\itap2 Inner live\nestcell Marisol{} Quenby\nestcell{{\*\nesttableprops\trowd\cellx3000\cldel\cellx6000\nestrow}}\pard\intbl\itap2 Second\nestcell Row live\nestcell{{\*\nesttableprops\trowd\cellx3000\cellx6000\nestrow}}\pard\intbl\itap1 Outer live\cell\row\pard After\par",
+                in_box(r"\pard\plain Quenby{\footnote Quenby}\par")
+            ),
+            &["Head", "Live text", "Inner live", "Second", "Row live", "Outer live", "After"],
+        ),
+        case(
+            r"a deleted cell of a table in a text box in a live cell",
+            &format!(
+                r"{rows}\trowd\cellx3000\cellx6000\pard\intbl Live text\cell Kept{}\cell\row\pard After\par",
+                in_box(
+                    r"\trowd\cellx2000\cldel\cellx4000\pard\intbl Box live\cell Marisol{\footnote Quenby}\cell\row\pard Box end\par"
+                )
+            ),
+            &["Head", "Live text", "Kept", "Box live", "Box end", "After"],
+        ),
+        case(
+            r"an unclosed deleted cell of a table in a text box in a live cell",
+            &format!(
+                r"{rows}\trowd\cellx3000\cellx6000\pard\intbl Live text\cell Kept{}\cell\row\pard After\par",
+                in_box(
+                    r"\trowd\cellx2000\cldel\cellx4000\pard\intbl Box live\cell {\pard\intbl Marisol{\footnote Quenby}}"
+                )
+            ),
+            &["Head", "Live text", "Kept", "Box live", "After"],
+        ),
+        case(
+            r"a nested table in an unclosed deleted cell of a table in a text box",
+            &format!(
+                r"{rows}\trowd\cellx3000\cellx6000\pard\intbl Live text\cell Kept{}\cell\row\pard After\par",
+                in_box(
+                    r"\trowd\cellx2000\cldel\cellx4000\pard\intbl Box live\cell\pard\intbl\itap2 Marisol{\footnote Quenby}\nestcell{\*\nesttableprops\trowd\cellx1000\nestrow}"
+                )
+            ),
+            &["Head", "Live text", "Kept", "Box live", "After"],
+        ),
+        case(
+            r"an equation that ends with a text box in an unclosed deleted cell of its table",
+            &format!(
+                r"{rows}\trowd\cellx3000\cellx6000\pard\intbl Live text\cell Kept{}\cell\row\pard After\par",
+                in_box(
+                    r"\trowd\cellx2000\cldel\cellx4000\pard\intbl Box live\cell\mmath{\*\moMath{\mr Marisol}}"
+                )
+            ),
+            &["Head", "Live text", "Kept", "Box live", "After"],
+        ),
+        case(
+            r"an unclosed text box in an unclosed deleted cell",
+            r"\trowd\cellx3000\cldel\cellx6000\pard\intbl Live text\cell Marisol{\footnote Quenby}{\shp{\*\shpinst{\shptxt \pard\intbl Marisol{\footnote Quenby}",
+            text,
+        ),
+        case(
+            r"a footnote of its own paragraph in a deleted cell left open",
+            &left_open(r"\pard\intbl Marisol{\footnote \pard\plain Quenby}"),
+            kept,
+        ),
+        case(
+            r"only a footnote in a deleted cell left open, in a group",
+            &left_open(r"{\pard\intbl {\footnote \pard\plain Quenby}}"),
+            kept,
+        ),
+        case(
+            r"an equation in a deleted cell left open, in a group",
+            &left_open(r"{\pard\intbl \mmath{\*\moMath{\mr Marisol}}}"),
+            kept,
+        ),
+        case(
+            r"an object result in a deleted cell left open, in a group",
+            &left_open(r"{\pard\intbl {\object{\*\objdata 00}{\result \pard Marisol}}}"),
+            kept,
+        ),
+        case(
+            r"a space after the text of a deleted cell left open, in a group",
+            &left_open(r"{\pard\intbl Marisol} "),
+            kept,
+        ),
+        case(
+            r"text before its \intbl in a deleted cell left open",
+            &left_open(r"\pard Marisol\intbl"),
+            kept,
+        ),
+        case(
+            r"text before its \intbl in a deleted cell left open, in a group",
+            &left_open(r"{\pard Marisol\intbl}"),
+            kept,
+        ),
+        case(
+            r"text of a group of its own paragraph in a deleted cell left open",
+            &left_open(r"\pard\intbl {\pard\plain Marisol} Quenby"),
+            kept,
+        ),
+        case(
+            r"an object result of its cell's group in a deleted cell left open",
+            &left_open(r"{\pard\intbl \object{\*\objdata 00}\result \pard Marisol}"),
+            kept,
+        ),
+        case(
+            r"an unclosed equation in a deleted cell left open",
+            r"\trowd\cellx3000\cellx6000\pard\intbl Live text\cell Kept{\shp{\*\shpinst{\shptxt \trowd\cellx2000\cldel\cellx4000{\pard\intbl Box live\cell}{\pard\intbl \mmath{\*\moMath{\mr Marisol}}",
+            &["Live text", "Kept", "Box live"],
+        ),
+        case(
+            r"an object result of no group in a deleted cell",
+            &left_open(r"\pard\intbl \object{\*\objdata 00}\result \pard Marisol\par\cell\row"),
+            kept,
+        ),
+        case(
+            r"live text of a text box before an empty group of an open deleted cell",
+            &left_open(r"\pard Box end {\deleted\pard\intbl Marisol\par}"),
+            &["Head", "Live text", "Kept", "Box live", "Box end", "After"],
+        ),
+        case(
+            r"a suppressed text box of no group, in a deleted cell",
+            r"}}\trowd\cellx3000\cldel\cellx6000\pard\intbl Live text\cell Marisol \*\shpinst \shptxt \pard {\b Quenby} Quenby}\cell\row\pard After\par",
+            &["Live text", "After"],
+        ),
+        case(
+            r"live text of a box in a nested cell, its state shallower than the cell",
+            r"\trowd\cellx6000\pard\intbl\itap2 Nested live{\pard\intbl\itap1\shptxt \trowd\cellx1000\cldel\cellx2000\pard\intbl Box live\cell\pard Box end}\nestcell{\*\nesttableprops\trowd\cellx3000\nestrow}\pard\intbl\itap1\cell\row",
+            &["Nested live", "Box live", "Box end"],
+        ),
+        case(
+            r"an equation of its own paragraph in a deleted cell left open",
+            &left_open(r"\pard\intbl {\mmath\pard{\*\moMath{\mr Marisol}}}\pard"),
+            kept,
+        ),
+        case(
+            r"text of a deleted cell after a paragraph its groups began",
+            &left_open(r"\pard Box end{{\par\pard Marisol}\intbl}"),
+            &["Head", "Live text", "Kept", "Box live", "Box end", "After"],
+        ),
+        case(
+            r"an object result of a group of its own paragraph in a deleted cell left open",
+            &left_open(r"\pard\intbl {\pard \object{\*\objdata 00}\result \pard Marisol}\pard"),
+            kept,
+        ),
+        case(
+            r"text before a box of its group in a deleted cell left open",
+            &left_open(r"\pard\intbl {\pard Marisol \shptxt \pard Box end}\pard"),
+            kept,
+        ),
+        case(
+            r"nested text of no row in a deleted cell left open",
+            &left_open(r"\pard\intbl\itap2 Marisol{\footnote Quenby}"),
+            kept,
+        ),
+        case(
+            r"a nested table in an unclosed cell whose \cldel comes after it",
+            r"\pard\intbl Live text\cell\pard\intbl\itap2 Marisol{\footnote Quenby}\nestcell{\*\nesttableprops\trowd\cellx1000\nestrow}\pard\intbl\itap1{\trowd\cellx3000\cldel\cellx6000\row}\pard\par",
+            text,
+        ),
+        case(
+            r"a text box of no group, in a deleted cell",
+            r"}}\trowd\cellx3000\cldel\cellx6000\pard\intbl Live text\cell Marisol \shptxt \pard {\b Quenby} Quenby}\cell\row\pard After\par",
+            &["Live text", "After"],
+        ),
+        case(
+            r"a nested row left open in a deleted cell",
+            r"\trowd\cellx3000\cldel\cellx6000\cellx9000\pard\intbl Live text\cell\pard\intbl\itap2 Marisol\nestcell{\*\nesttableprops\trowd\cellx1000\nestrow}\pard\intbl\itap2 Quenby{\footnote Quenby}\nestcell\pard\intbl\itap1\cell\pard\intbl Last live\cell\row\pard\par",
+            &["Live text", "Last live"],
+        ),
+        case(
+            r"live text of a text box after an open row of it that ends in a deleted cell",
+            &format!(
+                r"{rows}\trowd\cellx3000\cellx6000\pard\intbl Live text\cell Kept{}\cell\row\pard After\par",
+                in_box(r"\trowd\cellx2000\cldel\cellx4000\pard\intbl Box live\cell\pard Box end")
+            ),
+            &["Head", "Live text", "Kept", "Box live", "Box end", "After"],
+        ),
+        case(
+            r"live text of an outer row in a text box, an inner row left open in a deleted cell",
+            &format!(
+                r"{rows}\trowd\cellx3000\cellx6000\pard\intbl Live text\cell Kept{}\cell\row\pard After\par",
+                in_box(
+                    r"\trowd\cellx3000\cellx6000\pard\intbl Box live\cell\pard\intbl\itap2\trowd\cellx1000\cldel\cellx2000 Inner live\nestcell Marisol\nestcell\pard\intbl\itap1 Outer live"
+                )
+            ),
+            &["Head", "Live text", "Kept", "Box live", "Inner live", "Outer live", "After"],
+        ),
+        case(
+            r"a text box between nested cells and the \cldel of their row",
+            &format!(
+                r"{rows}\trowd\cellx6000\pard\intbl\itap2 Inner live\nestcell Marisol{{\footnote Quenby}}\nestcell\pard\intbl\itap1 Live text{}\pard\intbl\itap2{{\*\nesttableprops\trowd\cellx2000\cldel\cellx4000\nestrow}}\pard\intbl\itap1\cell\row\pard After\par",
+                in_box(r"\pard Box live\par")
+            ),
+            &["Head", "Inner live", "Live text", "Box live", "After"],
+        ),
+        case(
+            r"a nested table in an unclosed deleted cell",
+            r"\trowd\cellx3000\cldel\cellx6000\pard\intbl Live text\cell\pard\intbl\itap2 Marisol{\footnote Quenby}\nestcell{\*\nesttableprops\trowd\cellx1000\nestrow}",
+            text,
+        ),
+        case(
+            r"body text between a row's \cldel and its cells",
+            &format!(
+                r"{rows}\trowd\cldel\cellx3000\cellx6000\pard Live text\par\pard\intbl Marisol\cell Last live\cell\row\pard After\par"
+            ),
+            &["Head", "Live text", "Last live", "After"],
+        ),
+        case(
+            r"a deleted text box in a live cell",
+            &format!(
+                r"{rows}\trowd\cellx3000\cellx6000\pard\intbl Live text\cell Kept{{\deleted {}}} too\cell\row\pard After\par",
+                in_box(r"\pard\plain Marisol{\footnote Quenby}\par")
+            ),
+            &["Head", "| Live text | Kept too |", "After"],
+        ),
         case(r"\deleted run", r"Live text {\deleted Marisol Quenby}\par", text),
         case(r"\deleted paragraph", r"Live text\par {\deleted Marisol Quenby\par}", text),
         case(

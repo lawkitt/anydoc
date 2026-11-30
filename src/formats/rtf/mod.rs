@@ -73,6 +73,11 @@ struct CharState {
     uc_skip: u32,
     in_table: bool,
     itap: usize,
+    /// The depth of the table cell whose text box or object result this is:
+    /// its paragraphs are that cell's, and its tables nest in it. 0 outside.
+    box_cell: usize,
+    /// How much of the paragraph there was when this group opened.
+    before_group: usize,
     ilvl: usize,
     ls: Option<i32>,
     legacy_list: Option<MarkerKind>,
@@ -102,6 +107,8 @@ impl Default for CharState {
             uc_skip: 1,
             in_table: false,
             itap: 1,
+            box_cell: 0,
+            before_group: 0,
             ilvl: 0,
             ls: None,
             legacy_list: None,
@@ -118,6 +125,21 @@ impl Default for CharState {
     }
 }
 
+impl CharState {
+    /// The table depth of the cell a paragraph is in, if any.
+    fn cell_depth(&self) -> Option<usize> {
+        if self.in_table {
+            return Some(self.row_depth());
+        }
+        (self.box_cell > 0).then_some(self.box_cell)
+    }
+
+    /// The table depth row and cell properties apply to.
+    fn row_depth(&self) -> usize {
+        self.box_cell + self.itap.max(1)
+    }
+}
+
 struct FieldFrame {
     depth: usize,
     instr: String,
@@ -131,6 +153,30 @@ struct NoteFrame {
     /// The note's reference was deleted as a tracked change, and the note
     /// with it, however its own text is marked.
     deleted: bool,
+}
+
+/// A text box or object result open in a table cell, and the paragraph it
+/// is anchored in, which goes on when it closes.
+struct BoxFrame {
+    /// Group depth of the box's destination.
+    depth: usize,
+    /// The table depth of the cell.
+    cell: usize,
+    inlines: Vec<Inline>,
+    listtext: Option<String>,
+    math_display: bool,
+    /// An object's result: if it is one paragraph, that is part of the
+    /// anchor's.
+    in_line: bool,
+    /// The blocks the cell held when the box opened, and whether the box
+    /// has ended a paragraph since.
+    cell_blocks: usize,
+    ended_paragraph: bool,
+    text_cell: Option<usize>,
+    /// The state of the paragraph the box is anchored in.
+    anchor: CharState,
+    /// What was nested deeper than the cell, not finished.
+    aside: TableState,
 }
 
 /// Per-instance numbering counters with restart-on-shallower semantics.
@@ -662,6 +708,9 @@ struct Parser<'a> {
     styled: StyledRun,
     counters: Counters,
     table: TableState,
+    boxes: Vec<BoxFrame>,
+    /// The table depth of the deepest cell `inlines` was read in.
+    text_cell: Option<usize>,
     dest: Destinations,
     assets: crate::shared::assets::AssetSink,
     hidden: HiddenText,
@@ -690,6 +739,8 @@ impl<'a> Parser<'a> {
             styled: StyledRun::default(),
             counters: Counters::default(),
             table: TableState::new(),
+            boxes: Vec::new(),
+            text_cell: None,
             dest: Destinations::default(),
             assets: crate::shared::assets::AssetSink::new(),
             hidden: HiddenText::default(),
@@ -713,40 +764,14 @@ impl<'a> Parser<'a> {
                         });
                     }
                     self.stack.push(self.state);
+                    self.state.before_group = self.inlines.len();
                     if self.state.capture == Capture::Math
                         && let Some(math) = &mut self.dest.math
                     {
                         math.open_group(self.stack.len())?;
                     }
                 }
-                Token::Close => {
-                    self.flush_pending();
-                    let closing = self.state.atn;
-                    match self.stack.pop() {
-                        Some(prev) => self.state = prev,
-                        None => self.recovered = true,
-                    }
-                    if closing != self.state.atn {
-                        self.comments.close(closing);
-                    }
-                    let depth = self.stack.len();
-                    self.dest.close_fields(depth, &mut self.inlines);
-                    self.dest.close_notes(depth, &mut self.inlines);
-                    self.dest
-                        .close_bookmark(self.state.capture == Capture::Bookmark, &mut self.inlines);
-                    // The pict destination finishes when the stack unwinds
-                    // past its own group (inner property groups close first).
-                    if self.dest.pict.as_ref().is_some_and(|p| self.stack.len() < p.depth) {
-                        self.finish_pict()?;
-                    }
-                    if let Some(math) = &mut self.dest.math {
-                        if self.stack.len() < math.depth {
-                            self.finish_math();
-                        } else {
-                            math.close_groups(self.stack.len());
-                        }
-                    }
-                }
+                Token::Close => self.close_group()?,
                 Token::Word { name, param } => self.control_word(name, param)?,
                 Token::Symbol(b) => self.control_symbol(b),
                 Token::Hex(b) | Token::Byte(b) => {
@@ -782,7 +807,59 @@ impl<'a> Parser<'a> {
         }
         self.flush_pending();
         self.finish_math();
+        self.text_read(self.state);
+        while !self.boxes.is_empty() {
+            self.close_group()?;
+        }
         self.end_paragraph()
+    }
+
+    fn close_group(&mut self) -> Result<(), ConvertError> {
+        self.flush_pending();
+        let inside = self.state;
+        let closing = self.state.atn;
+        let popped = self.stack.pop();
+        match popped {
+            Some(prev) => self.state = prev,
+            None => self.recovered = true,
+        }
+        if closing != self.state.atn {
+            self.comments.close(closing);
+        }
+        let depth = self.stack.len();
+        self.dest.close_fields(depth, &mut self.inlines);
+        self.dest.close_notes(depth, &mut self.inlines);
+        self.dest.close_bookmark(self.state.capture == Capture::Bookmark, &mut self.inlines);
+        // The pict destination finishes when the stack unwinds
+        // past its own group (inner property groups close first).
+        if self.dest.pict.as_ref().is_some_and(|p| self.stack.len() < p.depth) {
+            self.finish_pict()?;
+        }
+        if let Some(math) = &mut self.dest.math {
+            if self.stack.len() < math.depth {
+                self.finish_math();
+            } else {
+                math.close_groups(self.stack.len());
+            }
+        }
+        self.group_read(inside, inside);
+        let ends = |b: &BoxFrame| b.depth > depth || popped.is_none();
+        if !self.boxes.last().is_some_and(ends) {
+            self.group_read(inside, self.state);
+            return Ok(());
+        }
+        // Whatever ended with the group went into the box's last paragraph,
+        // which the state outside says nothing about.
+        let outside = std::mem::replace(&mut self.state, inside);
+        while self.boxes.last().is_some_and(ends) {
+            self.state = self.close_box()?;
+        }
+        if popped.is_some() {
+            // What the group added to the paragraph around the box.
+            let group = std::mem::replace(&mut self.state, outside);
+            self.group_read(group, self.state);
+        }
+        Ok(())
     }
 
     fn accepts_text(&self) -> bool {
@@ -859,6 +936,10 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         if self.list_control(word, param) {
+            return Ok(());
+        }
+        if matches!(word, "shptxt" | "result") {
+            self.open_box(word)?;
             return Ok(());
         }
         if self.object_control(word) {
@@ -997,14 +1078,14 @@ impl<'a> Parser<'a> {
             "trowd" => {
                 if self.table_active() {
                     self.flush_pending();
-                    let depth = self.state.itap.max(1);
+                    let depth = self.row_depth();
                     let pending = self.cell_pending(depth);
                     self.table.begin_row(depth, pending);
                 }
             }
             "trhdr" => {
                 if self.table_active() {
-                    let depth = self.state.itap.max(1);
+                    let depth = self.row_depth();
                     self.table.mark_header_row(depth);
                 }
             }
@@ -1015,32 +1096,32 @@ impl<'a> Parser<'a> {
             "cldel" => self.pending_cell_prop(|p| p.deleted = true),
             "cellx" => {
                 if self.table_active() {
-                    let depth = self.state.itap.max(1);
+                    let depth = self.row_depth();
                     self.table.declare_cell(depth, param.unwrap_or(0) as i64);
                 }
             }
             "cell" => {
                 self.flush_pending();
                 if self.table_active() {
-                    self.end_cell(1)?;
+                    self.end_cell(self.state.box_cell + 1)?;
                 }
             }
             "nestcell" => {
                 self.flush_pending();
                 if self.table_active() {
-                    self.end_cell(self.state.itap.max(2))?;
+                    self.end_cell(self.state.box_cell + self.state.itap.max(2))?;
                 }
             }
             "row" => {
                 self.flush_pending();
                 if self.table_active() {
-                    self.end_row(1)?;
+                    self.end_row(self.state.box_cell + 1)?;
                 }
             }
             "nestrow" => {
                 self.flush_pending();
                 if self.table_active() {
-                    self.end_row(self.state.itap.max(2))?;
+                    self.end_row(self.state.box_cell + self.state.itap.max(2))?;
                 }
             }
             // Nested row properties arrive in a `{\*\nesttableprops ...}`
@@ -1128,12 +1209,6 @@ impl<'a> Parser<'a> {
             // `{\*\shppict {\pict ...}}` wraps the preferred picture; the
             // `\nonshppict` fallback duplicate stays suppressed.
             "shppict" => self.state.suppress = false,
-            // `\shpinst` itself is suppressed (shape properties), but its
-            // `\shptxt` destination holds the shape's real text.
-            "shptxt" => self.state.suppress = false,
-            // Likewise `\object` is suppressed (class names, `\objdata`
-            // payload), but `\result` is the object's displayable rendering.
-            "result" => self.state.suppress = false,
             "pict" => {
                 // A pict inside a suppressed destination (the nonshppict
                 // fallback, excluded headers) is not extracted.
@@ -1152,6 +1227,130 @@ impl<'a> Parser<'a> {
             _ => return false,
         }
         true
+    }
+
+    /// `\shpinst` itself is suppressed (shape properties), but its `\shptxt`
+    /// destination holds the shape's real text. Likewise `\object` is
+    /// suppressed (class names, `\objdata` payload), but `\result` is the
+    /// object's displayable rendering. In a table cell either stays in the
+    /// cell: its own `\pard` leaves the cell's paragraph, not the cell.
+    fn open_box(&mut self, word: &str) -> Result<(), ConvertError> {
+        self.flush_pending();
+        self.state.suppress = false;
+        let anchor = self.state;
+        let Some(cell) = self.cell_depth() else { return Ok(()) };
+        let depth = self.stack.len();
+        // A note's content is one paragraph, boxes and all.
+        if self.state.note.is_some()
+            || self.boxes.last().is_some_and(|b| b.depth == depth && b.cell >= cell)
+        {
+            return Ok(());
+        }
+        if cell > limits::MAX_RTF_TABLE_DEPTH {
+            return Err(ConvertError::ResourceLimit {
+                limit: "max_rtf_table_depth",
+                detail: format!("table nesting exceeds {}", limits::MAX_RTF_TABLE_DEPTH),
+            });
+        }
+        // A finished nested table before the box is the cell's own, not the
+        // start of a table in the box.
+        self.table.collapse_nested(cell)?;
+        self.boxes.push(BoxFrame {
+            depth,
+            cell,
+            inlines: std::mem::take(&mut self.inlines),
+            listtext: self.dest.listtext.take(),
+            math_display: std::mem::take(&mut self.dest.math_display),
+            in_line: word == "result",
+            cell_blocks: self.table.cell_blocks(cell),
+            ended_paragraph: false,
+            text_cell: self.text_cell.take(),
+            anchor,
+            aside: self.table.set_aside(cell),
+        });
+        self.state.box_cell = cell;
+        self.state.before_group = 0;
+        self.state.in_table = false;
+        self.state.itap = 1;
+        Ok(())
+    }
+
+    /// The box's group closes: what is left of its last paragraph and its
+    /// tables goes into the cell, and the paragraph it is anchored in goes on.
+    fn close_box(&mut self) -> Result<CharState, ConvertError> {
+        let Some(frame) = self.boxes.pop() else { return Ok(self.state) };
+        self.text_read(self.state);
+        // The rest of the text is the box's last paragraph, unless it is in
+        // an open row of a table in the box.
+        let mut after = std::mem::take(&mut self.inlines);
+        let text_cell = self.text_cell.unwrap_or(frame.cell);
+        if (frame.cell + 1..=text_cell).any(|depth| self.table.row_open(depth)) {
+            let text = std::mem::take(&mut after);
+            self.table.push_cell_paragraph(text_cell, self.state.block, text);
+        }
+        self.table.close_deeper(frame.cell)?;
+        self.table.put_back(frame.cell, frame.aside);
+        let broken =
+            frame.ended_paragraph || self.table.cell_blocks(frame.cell) != frame.cell_blocks;
+        if frame.in_line && !broken {
+            let read = !inlines_are_empty(&after);
+            self.inlines = frame.inlines;
+            self.inlines.extend(after);
+            self.dest.math_display |= frame.math_display;
+            self.text_cell = frame.text_cell;
+            if read {
+                self.text_read(frame.anchor);
+            }
+        } else {
+            let last = !inlines_are_empty(&after);
+            if last {
+                self.table.push_cell_paragraph(frame.cell, self.state.block, after);
+            }
+            if let Some(outer) = self.boxes.last_mut() {
+                outer.ended_paragraph |= broken || last;
+            }
+            self.inlines = frame.inlines;
+            self.dest.math_display = frame.math_display;
+            self.text_cell = frame.text_cell;
+        }
+        self.dest.listtext = frame.listtext;
+        Ok(frame.anchor)
+    }
+
+    /// The paragraph's content so far was read, or a group of it closed, in
+    /// `state`: it is in the deepest cell any of that names, however the
+    /// groups it is written in end. A note's own content names none.
+    fn text_read(&mut self, state: CharState) {
+        if state.note.is_none() && !inlines_are_empty(&self.inlines) {
+            self.text_cell = self.text_cell.max(state.cell_depth());
+        }
+    }
+
+    /// [`Self::text_read`] in `state` as a group closes, `inside` its own, if
+    /// the group added to the paragraph.
+    fn group_read(&mut self, inside: CharState, state: CharState) {
+        if self.inlines.get(inside.before_group..).is_some_and(|i| !inlines_are_empty(i)) {
+            self.text_read(state);
+        }
+    }
+
+    /// `inlines` was taken: every group open in the box starts over.
+    fn paragraph_taken(&mut self) {
+        self.text_cell = None;
+        let outside = self.boxes.last().map_or(0, |b| b.depth);
+        for state in self.stack.iter_mut().skip(outside).chain([&mut self.state]) {
+            state.before_group = 0;
+        }
+    }
+
+    /// The table depth of the cell the current paragraph is in, if any.
+    fn cell_depth(&self) -> Option<usize> {
+        self.state.cell_depth()
+    }
+
+    /// The table depth row and cell properties apply to here.
+    fn row_depth(&self) -> usize {
+        self.state.row_depth()
     }
 
     /// Math zone controls: `\mmath` opens a zone, and inside one every math
@@ -1254,7 +1453,7 @@ impl<'a> Parser<'a> {
 
     fn pending_cell_prop(&mut self, f: impl FnOnce(&mut table::CellProp)) {
         if self.table_active() {
-            let depth = self.state.itap.max(1);
+            let depth = self.row_depth();
             f(self.table.pending_prop(depth));
         }
     }
@@ -1350,6 +1549,7 @@ impl<'a> Parser<'a> {
                 self.comments.anchors.text(&text);
                 self.hidden.visible();
                 self.inlines.push(Inline::Text { text, style: self.state.style });
+                self.text_read(self.state);
             }
         }
     }
@@ -1367,12 +1567,19 @@ impl<'a> Parser<'a> {
         self.comments.anchors.paragraph_end();
         // Hidden text never runs on across a paragraph boundary.
         self.hidden.visible();
+        self.paragraph_taken();
         let inlines = std::mem::take(&mut self.inlines);
         let listtext = self.dest.listtext.take();
         let math_display = std::mem::take(&mut self.dest.math_display);
 
-        if self.state.in_table {
-            let depth = self.state.itap.max(1);
+        if let Some(depth) = self.cell_depth() {
+            // A box's text after its table follows it.
+            if !self.state.in_table && !inlines_are_empty(&inlines) {
+                self.table.settle(depth)?;
+            }
+            if let Some(frame) = self.boxes.last_mut() {
+                frame.ended_paragraph |= !inlines_are_empty(&inlines);
+            }
             self.table.push_cell_paragraph(depth, self.state.block, inlines);
             return Ok(());
         }
@@ -1492,6 +1699,7 @@ impl<'a> Parser<'a> {
 
     fn end_cell(&mut self, depth: usize) -> Result<(), ConvertError> {
         self.comments.anchors.paragraph_end();
+        self.paragraph_taken();
         let inlines = std::mem::take(&mut self.inlines);
         self.dest.listtext = None;
         self.table.end_cell(depth, self.state.block, inlines)
@@ -1499,10 +1707,14 @@ impl<'a> Parser<'a> {
 
     /// Whether a cell's content is waiting for its `\cell`.
     fn cell_pending(&mut self, depth: usize) -> bool {
-        self.table.has_pending_cell(depth) || !inlines_are_empty(&self.inlines)
+        self.table.has_pending_cell(depth)
+            || self.table.has_nested(depth)
+            || !inlines_are_empty(&self.inlines)
     }
 
     fn end_row(&mut self, depth: usize) -> Result<(), ConvertError> {
+        // A nested table in a cell left open is that cell's.
+        self.table.close_deeper(depth)?;
         if self.cell_pending(depth) {
             self.end_cell(depth)?;
         }
@@ -1538,12 +1750,13 @@ impl<'a> Parser<'a> {
 
     fn finish(mut self) -> Result<Document, ConvertError> {
         for depth in (1..=self.table.depth()).rev() {
+            self.table.collapse_nested(depth)?;
             if self.table.has_partial_row(depth) {
                 self.end_row(depth)?;
             }
         }
         // Collapse any dangling nested tables outward, then flush.
-        self.table.collapse_nested()?;
+        self.table.collapse_nested(1)?;
         self.flush_top_table()?;
         self.flush_runs();
         self.leave_out_deleted_notes();
@@ -1647,6 +1860,24 @@ mod tests {
         let src = r"{\rtf1 \pard{\listtext {\deleted Old name}\tab}Item text.\par}";
         let markdown = crate::to_markdown_bytes(src.as_bytes(), crate::Format::Rtf).unwrap();
         assert_eq!(markdown, "Item text.\n");
+    }
+
+    #[test]
+    fn text_boxes_nesting_tables_hit_the_depth_bound() {
+        let nested = |n: usize| {
+            let mut src = String::from(r"{\rtf1 ");
+            src.push_str(&r"{\shptxt\trowd\cellx1000\pard\intbl a".repeat(n));
+            src.push_str(&r"\cell\row}".repeat(n));
+            src.push('}');
+            src
+        };
+        let deep = nested(limits::MAX_RTF_TABLE_DEPTH + 1);
+        crate::to_markdown_bytes(deep.as_bytes(), crate::Format::Rtf).expect("at the bound");
+        let err = parse(nested(limits::MAX_RTF_TABLE_DEPTH + 2).as_bytes()).unwrap_err();
+        assert!(
+            matches!(&err, ConvertError::ResourceLimit { limit: "max_rtf_table_depth", .. }),
+            "{err:?}"
+        );
     }
 
     #[test]
