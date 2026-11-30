@@ -344,6 +344,37 @@ fn rtf_cases() -> Vec<Case> {
             text,
         ),
         case(
+            r"a nested row left open in a deleted cell",
+            r"\trowd\cellx3000\cldel\cellx6000\cellx9000\pard\intbl Live text\cell\pard\intbl\itap2 Marisol\nestcell{\*\nesttableprops\trowd\cellx1000\nestrow}\pard\intbl\itap2 Quenby{\footnote Quenby}\nestcell\pard\intbl\itap1\cell\pard\intbl Last live\cell\row\pard\par",
+            &["Live text", "Last live"],
+        ),
+        case(
+            r"live text of a text box after an open row of it that ends in a deleted cell",
+            &format!(
+                r"{rows}\trowd\cellx3000\cellx6000\pard\intbl Live text\cell Kept{}\cell\row\pard After\par",
+                in_box(r"\trowd\cellx2000\cldel\cellx4000\pard\intbl Box live\cell\pard Box end")
+            ),
+            &["Head", "Live text", "Kept", "Box live", "Box end", "After"],
+        ),
+        case(
+            r"live text of an outer row in a text box, an inner row left open in a deleted cell",
+            &format!(
+                r"{rows}\trowd\cellx3000\cellx6000\pard\intbl Live text\cell Kept{}\cell\row\pard After\par",
+                in_box(
+                    r"\trowd\cellx3000\cellx6000\pard\intbl Box live\cell\pard\intbl\itap2\trowd\cellx1000\cldel\cellx2000 Inner live\nestcell Marisol\nestcell\pard\intbl\itap1 Outer live"
+                )
+            ),
+            &["Head", "Live text", "Kept", "Box live", "Inner live", "Outer live", "After"],
+        ),
+        case(
+            r"a text box between nested cells and the \cldel of their row",
+            &format!(
+                r"{rows}\trowd\cellx6000\pard\intbl\itap2 Inner live\nestcell Marisol{{\footnote Quenby}}\nestcell\pard\intbl\itap1 Live text{}\pard\intbl\itap2{{\*\nesttableprops\trowd\cellx2000\cldel\cellx4000\nestrow}}\pard\intbl\itap1\cell\row\pard After\par",
+                in_box(r"\pard Box live\par")
+            ),
+            &["Head", "Inner live", "Live text", "Box live", "After"],
+        ),
+        case(
             r"a nested table in an unclosed deleted cell",
             r"\trowd\cellx3000\cldel\cellx6000\pard\intbl Live text\cell\pard\intbl\itap2 Marisol{\footnote Quenby}\nestcell{\*\nesttableprops\trowd\cellx1000\nestrow}",
             text,

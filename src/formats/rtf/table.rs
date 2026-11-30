@@ -181,9 +181,62 @@ impl TableState {
         self.cell_block_at(depth).len()
     }
 
+    /// Set the cells and tables nested deeper than `cell` aside, for a text
+    /// box to nest its own there.
+    pub fn set_aside(&mut self, cell: usize) -> TableState {
+        self.ensure_cell_depth(cell);
+        TableState {
+            tables: self.tables.split_off(cell.min(self.tables.len())),
+            cell_blocks: self.cell_blocks.split_off(cell),
+            cell_runs: self.cell_runs.split_off(cell),
+            cell_notes: self.cell_notes.split_off(cell),
+            deleted_notes: Vec::new(),
+        }
+    }
+
+    /// Put back what [`Self::set_aside`] took, the box's own closed.
+    pub fn put_back(&mut self, cell: usize, aside: TableState) {
+        self.tables.truncate(cell);
+        self.cell_blocks.truncate(cell);
+        self.cell_runs.truncate(cell);
+        self.cell_notes.truncate(cell);
+        self.tables.extend(aside.tables);
+        self.cell_blocks.extend(aside.cell_blocks);
+        self.cell_runs.extend(aside.cell_runs);
+        self.cell_notes.extend(aside.cell_notes);
+    }
+
+    /// Close everything nested deeper than `cell` into it, rows and cells
+    /// left open too, innermost first.
+    pub fn close_deeper(&mut self, cell: usize) -> Result<(), ConvertError> {
+        for depth in (cell + 1..=self.depth()).rev() {
+            if self.row_open(depth) {
+                if self.has_pending_cell(depth) {
+                    self.end_cell(depth, None, Vec::new())?;
+                }
+                self.end_row(depth);
+            }
+            self.close_into_cell(depth)?;
+        }
+        Ok(())
+    }
+
+    /// Move what is finished deeper than `cell` into it: tables, and cell
+    /// content of no row.
+    pub fn settle(&mut self, cell: usize) -> Result<(), ConvertError> {
+        for depth in (cell + 1..=self.depth()).rev() {
+            if self.row_open(depth) {
+                self.flush_into_cell(depth, depth - 1)?;
+            } else {
+                self.close_into_cell(depth)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Close `depth` into the enclosing cell: its finished table, then cell
     /// content there of no row, which is that cell's own.
-    pub fn close_into_cell(&mut self, depth: usize) -> Result<(), ConvertError> {
+    fn close_into_cell(&mut self, depth: usize) -> Result<(), ConvertError> {
         self.flush_into_cell(depth, depth - 1)?;
         self.flush_cell_run(depth);
         self.flush_cell_run(depth - 1);
@@ -204,8 +257,8 @@ impl TableState {
     ) -> Result<(), ConvertError> {
         self.push_cell_paragraph(depth, style, inlines);
         self.flush_cell_run(depth);
-        // A deeper completed table belongs inside this cell.
-        self.flush_into_cell(depth + 1, depth)?;
+        // Deeper tables belong inside this cell, a row left open too.
+        self.close_deeper(depth)?;
         let blocks = std::mem::take(self.cell_block_at(depth));
         let notes = std::mem::take(&mut self.cell_notes[depth - 1]);
         let t = self.table_at(depth);

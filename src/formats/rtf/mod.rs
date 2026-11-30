@@ -152,6 +152,9 @@ struct BoxFrame {
     in_line: bool,
     /// The blocks the cell held when the box opened.
     cell_blocks: usize,
+    text_cell: Option<usize>,
+    /// What was nested deeper than the cell, not finished.
+    aside: TableState,
 }
 
 /// Per-instance numbering counters with restart-on-shallower semantics.
@@ -684,6 +687,8 @@ struct Parser<'a> {
     counters: Counters,
     table: TableState,
     boxes: Vec<BoxFrame>,
+    /// The table depth of the cell the last text in `inlines` was read in.
+    text_cell: Option<usize>,
     dest: Destinations,
     assets: crate::shared::assets::AssetSink,
     hidden: HiddenText,
@@ -713,6 +718,7 @@ impl<'a> Parser<'a> {
             counters: Counters::default(),
             table: TableState::new(),
             boxes: Vec::new(),
+            text_cell: None,
             dest: Destinations::default(),
             assets: crate::shared::assets::AssetSink::new(),
             hidden: HiddenText::default(),
@@ -1218,6 +1224,8 @@ impl<'a> Parser<'a> {
             math_display: std::mem::take(&mut self.dest.math_display),
             in_line: word == "result",
             cell_blocks: self.table.cell_blocks(cell),
+            text_cell: self.text_cell.take(),
+            aside: self.table.set_aside(cell),
         });
         self.state.box_cell = cell;
         self.state.in_table = false;
@@ -1229,17 +1237,16 @@ impl<'a> Parser<'a> {
     /// tables goes into the cell, and the paragraph it is anchored in goes on.
     fn close_box(&mut self) -> Result<(), ConvertError> {
         let Some(frame) = self.boxes.pop() else { return Ok(()) };
-        // What is left is the box's last paragraph, unless a row of a table
-        // in the box is open.
-        let depths = frame.cell + 1..=self.table.depth();
-        let row_open = depths.clone().any(|depth| self.table.row_open(depth));
-        let after = if row_open { Vec::new() } else { std::mem::take(&mut self.inlines) };
-        for depth in depths.rev() {
-            if self.table.row_open(depth) {
-                self.end_row(depth)?;
-            }
-            self.table.close_into_cell(depth)?;
+        // The rest of the text is the box's last paragraph, unless it is in
+        // an open row of a table in the box.
+        let mut after = std::mem::take(&mut self.inlines);
+        let text_cell = self.text_cell.or(self.cell_depth()).unwrap_or(frame.cell);
+        if text_cell > frame.cell && self.table.row_open(text_cell) {
+            let text = std::mem::take(&mut after);
+            self.table.push_cell_paragraph(text_cell, self.state.block, text);
         }
+        self.table.close_deeper(frame.cell)?;
+        self.table.put_back(frame.cell, frame.aside);
         if frame.in_line && self.table.cell_blocks(frame.cell) == frame.cell_blocks {
             self.inlines = frame.inlines;
             self.inlines.extend(after);
@@ -1252,6 +1259,7 @@ impl<'a> Parser<'a> {
             self.dest.math_display = frame.math_display;
         }
         self.dest.listtext = frame.listtext;
+        self.text_cell = frame.text_cell;
         Ok(())
     }
 
@@ -1463,6 +1471,7 @@ impl<'a> Parser<'a> {
             Capture::None => {
                 self.comments.anchors.text(&text);
                 self.hidden.visible();
+                self.text_cell = self.cell_depth();
                 self.inlines.push(Inline::Text { text, style: self.state.style });
             }
         }
@@ -1481,6 +1490,7 @@ impl<'a> Parser<'a> {
         self.comments.anchors.paragraph_end();
         // Hidden text never runs on across a paragraph boundary.
         self.hidden.visible();
+        self.text_cell = None;
         let inlines = std::mem::take(&mut self.inlines);
         let listtext = self.dest.listtext.take();
         let math_display = std::mem::take(&mut self.dest.math_display);
@@ -1488,7 +1498,7 @@ impl<'a> Parser<'a> {
         if let Some(depth) = self.cell_depth() {
             // A box's text after its table follows it.
             if !self.state.in_table && !inlines_are_empty(&inlines) {
-                self.table.collapse_nested(depth)?;
+                self.table.settle(depth)?;
             }
             self.table.push_cell_paragraph(depth, self.state.block, inlines);
             return Ok(());
@@ -1609,6 +1619,7 @@ impl<'a> Parser<'a> {
 
     fn end_cell(&mut self, depth: usize) -> Result<(), ConvertError> {
         self.comments.anchors.paragraph_end();
+        self.text_cell = None;
         let inlines = std::mem::take(&mut self.inlines);
         self.dest.listtext = None;
         self.table.end_cell(depth, self.state.block, inlines)
@@ -1621,7 +1632,7 @@ impl<'a> Parser<'a> {
 
     fn end_row(&mut self, depth: usize) -> Result<(), ConvertError> {
         // A nested table in a cell left open is that cell's.
-        self.table.collapse_nested(depth)?;
+        self.table.close_deeper(depth)?;
         if self.cell_pending(depth) {
             self.end_cell(depth)?;
         }

@@ -46,6 +46,10 @@ fn a_text_box_in_a_table_cell_stays_in_it() {
         // `\intbl` on the box's paragraphs names its cell.
         (format!("Owner{} signs", text_box(r"\pard\intbl Box\par")), "Box<br>Owner signs"),
         (format!("Owner{} signs", text_box(r"\pard\intbl Box")), "Box<br>Owner signs"),
+        (
+            format!("Owner{} signs", text_box(r"\pard\intbl First\par\pard Second\par")),
+            "First<br>Second<br>Owner signs",
+        ),
         // An object's one-paragraph result is part of the line.
         (r"Owner {\object{\*\objdata 00}{\result \pard E}} signs".into(), "Owner E signs"),
         (
@@ -109,6 +113,15 @@ fn an_unclosed_row_in_a_text_box_keeps_its_nested_table() {
         )
     ));
     holds(&markdown, &["| Landlord | First<br>Inner<br>Owner signs |"]);
+}
+
+#[test]
+fn a_text_box_between_nested_cells_and_their_row_end_leaves_the_row_open() {
+    let markdown = in_cell(&format!(
+        r"\pard\intbl\itap2 First\nestcell Second\nestcell\pard\intbl\itap1 Owner{}\pard\intbl\itap2{{\*\nesttableprops\trowd\cellx1000\cellx2000\nestrow}}\pard\intbl\itap1 ",
+        text_box(r"\pard\intbl\itap1\trowd\cellx1000\pard\intbl Box\cell\row")
+    ));
+    holds(&markdown, &["First", "Second", "Owner", "Box", "Landlord", "End."]);
 }
 
 #[test]
