@@ -162,6 +162,14 @@ impl TableState {
         !self.cell_block_at(depth).is_empty() || !self.cell_notes[depth - 1].is_empty()
     }
 
+    /// Whether tables nested deeper than `cell` wait for it to close.
+    pub fn has_nested(&mut self, cell: usize) -> bool {
+        (cell + 1..=self.depth()).any(|depth| {
+            self.has_partial_row(depth)
+                || self.tables.get(depth - 1).is_some_and(|t| !t.rows.is_empty())
+        })
+    }
+
     /// Whether a row at `depth` is partially built (pending cell content or
     /// already-closed cells awaiting their `\row`).
     pub fn has_partial_row(&mut self, depth: usize) -> bool {

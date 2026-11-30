@@ -122,6 +122,21 @@ impl Default for CharState {
     }
 }
 
+impl CharState {
+    /// The table depth of the cell a paragraph is in, if any.
+    fn cell_depth(&self) -> Option<usize> {
+        if self.in_table {
+            return Some(self.row_depth());
+        }
+        (self.box_cell > 0).then_some(self.box_cell)
+    }
+
+    /// The table depth row and cell properties apply to.
+    fn row_depth(&self) -> usize {
+        self.box_cell + self.itap.max(1)
+    }
+}
+
 struct FieldFrame {
     depth: usize,
     instr: String,
@@ -153,6 +168,8 @@ struct BoxFrame {
     /// The blocks the cell held when the box opened.
     cell_blocks: usize,
     text_cell: Option<usize>,
+    /// The state of the paragraph the box is anchored in.
+    anchor: CharState,
     /// What was nested deeper than the cell, not finished.
     aside: TableState,
 }
@@ -687,7 +704,8 @@ struct Parser<'a> {
     counters: Counters,
     table: TableState,
     boxes: Vec<BoxFrame>,
-    /// The table depth of the cell the last text in `inlines` was read in.
+    /// The table depth of the cell the first content in `inlines` was read
+    /// in.
     text_cell: Option<usize>,
     dest: Destinations,
     assets: crate::shared::assets::AssetSink,
@@ -794,7 +812,8 @@ impl<'a> Parser<'a> {
         self.flush_pending();
         let inside = self.state;
         let closing = self.state.atn;
-        match self.stack.pop() {
+        let popped = self.stack.pop();
+        match popped {
             Some(prev) => self.state = prev,
             None => self.recovered = true,
         }
@@ -805,6 +824,7 @@ impl<'a> Parser<'a> {
         self.dest.close_fields(depth, &mut self.inlines);
         self.dest.close_notes(depth, &mut self.inlines);
         self.dest.close_bookmark(self.state.capture == Capture::Bookmark, &mut self.inlines);
+        self.text_read(self.state);
         // The pict destination finishes when the stack unwinds
         // past its own group (inner property groups close first).
         if self.dest.pict.as_ref().is_some_and(|p| self.stack.len() < p.depth) {
@@ -817,11 +837,13 @@ impl<'a> Parser<'a> {
                 math.close_groups(self.stack.len());
             }
         }
+        self.text_read(inside);
         // Whatever ended with the group went into the box's last paragraph.
-        if self.boxes.last().is_some_and(|b| b.depth > self.stack.len() || b.depth == 0) {
+        if self.boxes.last().is_some_and(|b| b.depth > self.stack.len() || popped.is_none()) {
             let outside = std::mem::replace(&mut self.state, inside);
-            self.close_box()?;
-            self.state = outside;
+            let anchor = self.close_box()?;
+            self.state = if popped.is_some() { outside } else { anchor };
+            self.text_read(self.state);
         }
         Ok(())
     }
@@ -1200,6 +1222,7 @@ impl<'a> Parser<'a> {
     /// cell: its own `\pard` leaves the cell's paragraph, not the cell.
     fn open_box(&mut self, word: &str) -> Result<(), ConvertError> {
         self.flush_pending();
+        let anchor = self.state;
         self.state.suppress = false;
         let Some(cell) = self.cell_depth() else { return Ok(()) };
         let depth = self.stack.len();
@@ -1225,6 +1248,7 @@ impl<'a> Parser<'a> {
             in_line: word == "result",
             cell_blocks: self.table.cell_blocks(cell),
             text_cell: self.text_cell.take(),
+            anchor,
             aside: self.table.set_aside(cell),
         });
         self.state.box_cell = cell;
@@ -1235,13 +1259,13 @@ impl<'a> Parser<'a> {
 
     /// The box's group closes: what is left of its last paragraph and its
     /// tables goes into the cell, and the paragraph it is anchored in goes on.
-    fn close_box(&mut self) -> Result<(), ConvertError> {
-        let Some(frame) = self.boxes.pop() else { return Ok(()) };
+    fn close_box(&mut self) -> Result<CharState, ConvertError> {
+        let Some(frame) = self.boxes.pop() else { return Ok(self.state) };
         // The rest of the text is the box's last paragraph, unless it is in
         // an open row of a table in the box.
         let mut after = std::mem::take(&mut self.inlines);
-        let text_cell = self.text_cell.or(self.cell_depth()).unwrap_or(frame.cell);
-        if text_cell > frame.cell && self.table.row_open(text_cell) {
+        let text_cell = self.text_cell.unwrap_or(frame.cell);
+        if (frame.cell + 1..=text_cell).any(|depth| self.table.row_open(depth)) {
             let text = std::mem::take(&mut after);
             self.table.push_cell_paragraph(text_cell, self.state.block, text);
         }
@@ -1260,20 +1284,26 @@ impl<'a> Parser<'a> {
         }
         self.dest.listtext = frame.listtext;
         self.text_cell = frame.text_cell;
-        Ok(())
+        Ok(frame.anchor)
+    }
+
+    /// Content may have been added to the paragraph in `state`: its first
+    /// says which cell the paragraph is in, however the groups it is written
+    /// in end. A note's own content doesn't.
+    fn text_read(&mut self, state: CharState) {
+        if self.text_cell.is_none() && state.note.is_none() && !inlines_are_empty(&self.inlines) {
+            self.text_cell = state.cell_depth();
+        }
     }
 
     /// The table depth of the cell the current paragraph is in, if any.
     fn cell_depth(&self) -> Option<usize> {
-        if self.state.in_table {
-            return Some(self.row_depth());
-        }
-        (self.state.box_cell > 0).then_some(self.state.box_cell)
+        self.state.cell_depth()
     }
 
     /// The table depth row and cell properties apply to here.
     fn row_depth(&self) -> usize {
-        self.state.box_cell + self.state.itap.max(1)
+        self.state.row_depth()
     }
 
     /// Math zone controls: `\mmath` opens a zone, and inside one every math
@@ -1471,8 +1501,8 @@ impl<'a> Parser<'a> {
             Capture::None => {
                 self.comments.anchors.text(&text);
                 self.hidden.visible();
-                self.text_cell = self.cell_depth();
                 self.inlines.push(Inline::Text { text, style: self.state.style });
+                self.text_read(self.state);
             }
         }
     }
@@ -1627,7 +1657,9 @@ impl<'a> Parser<'a> {
 
     /// Whether a cell's content is waiting for its `\cell`.
     fn cell_pending(&mut self, depth: usize) -> bool {
-        self.table.has_pending_cell(depth) || !inlines_are_empty(&self.inlines)
+        self.table.has_pending_cell(depth)
+            || self.table.has_nested(depth)
+            || !inlines_are_empty(&self.inlines)
     }
 
     fn end_row(&mut self, depth: usize) -> Result<(), ConvertError> {

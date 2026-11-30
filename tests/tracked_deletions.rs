@@ -235,6 +235,17 @@ fn rtf_cases() -> Vec<Case> {
             r"{rows}\trowd\cellx3000\cldel\cellx6000\cellx9000\pard\intbl Live text{{\footnote Live note}}\cell {content}\cell Last live\cell\row\pard After\par"
         )
     };
+    // The second cell of a table in a box in a live cell, deleted and left
+    // open, holding `content`.
+    let left_open = |content: &str| {
+        let open = in_box(&format!(
+            r"\trowd\cellx2000\cldel\cellx4000{{\pard\intbl Box live\cell}}{content}"
+        ));
+        format!(
+            r"{rows}\trowd\cellx3000\cellx6000\pard\intbl Live text\cell Kept{open}\cell\row\pard After\par"
+        )
+    };
+    let kept: &[&str] = &["Head", "Live text", "Kept", "Box live", "After"];
     let around: &[&str] =
         &["Head", "Row", "| Live text[^1] |  | Last live |", "Live note", "After"];
     vec![
@@ -342,6 +353,46 @@ fn rtf_cases() -> Vec<Case> {
             r"an unclosed text box in an unclosed deleted cell",
             r"\trowd\cellx3000\cldel\cellx6000\pard\intbl Live text\cell Marisol{\footnote Quenby}{\shp{\*\shpinst{\shptxt \pard\intbl Marisol{\footnote Quenby}",
             text,
+        ),
+        case(
+            r"a footnote of its own paragraph in a deleted cell left open",
+            &left_open(r"\pard\intbl Marisol{\footnote \pard\plain Quenby}"),
+            kept,
+        ),
+        case(
+            r"only a footnote in a deleted cell left open, in a group",
+            &left_open(r"{\pard\intbl {\footnote \pard\plain Quenby}}"),
+            kept,
+        ),
+        case(
+            r"an equation in a deleted cell left open, in a group",
+            &left_open(r"{\pard\intbl \mmath{\*\moMath{\mr Marisol}}}"),
+            kept,
+        ),
+        case(
+            r"an object result in a deleted cell left open, in a group",
+            &left_open(r"{\pard\intbl {\object{\*\objdata 00}{\result \pard Marisol}}}"),
+            kept,
+        ),
+        case(
+            r"a space after the text of a deleted cell left open, in a group",
+            &left_open(r"{\pard\intbl Marisol} "),
+            kept,
+        ),
+        case(
+            r"nested text of no row in a deleted cell left open",
+            &left_open(r"\pard\intbl\itap2 Marisol{\footnote Quenby}"),
+            kept,
+        ),
+        case(
+            r"a nested table in an unclosed cell whose \cldel comes after it",
+            r"\pard\intbl Live text\cell\pard\intbl\itap2 Marisol{\footnote Quenby}\nestcell{\*\nesttableprops\trowd\cellx1000\nestrow}\pard\intbl\itap1{\trowd\cellx3000\cldel\cellx6000\row}\pard\par",
+            text,
+        ),
+        case(
+            r"a text box of no group, in a deleted cell",
+            r"}}\trowd\cellx3000\cldel\cellx6000\pard\intbl Live text\cell Marisol \shptxt \pard {\b Quenby} Quenby}\cell\row\pard After\par",
+            &["Live text", "After"],
         ),
         case(
             r"a nested row left open in a deleted cell",
