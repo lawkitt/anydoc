@@ -58,6 +58,15 @@ pub enum Node {
     Text(String),
 }
 
+impl Node {
+    pub fn as_elem_mut(&mut self) -> Option<&mut Element> {
+        match self {
+            Node::Elem(elem) => Some(elem),
+            Node::Text(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Element {
     /// Resolved namespace URI (interned); `None` for unqualified names.

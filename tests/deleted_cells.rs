@@ -3,47 +3,14 @@
 //! (`w:cellIns`) stays. A note referenced only from deleted content (a
 //! deleted cell, `w:del`, `w:moveFrom`) goes with it.
 
-use anydoc::{Format, Options, to_markdown_bytes_with};
-use std::io::{Cursor, Write};
+#[path = "common/docx.rs"]
+mod docx;
 
-const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+use anydoc::{Format, Options, to_markdown_bytes_with};
+
 const DELETED: &str = r#"<w:cellDel w:id="1" w:author="Reviewer" w:date="2026-11-27T00:00:00Z"/>"#;
 const NOTE: &str =
     r#"<w:footnote w:id="1"><w:p><w:r><w:t>Ask Marisol Quenby.</w:t></w:r></w:p></w:footnote>"#;
-
-/// A Word package whose body is `body`, with `footnotes` when not empty,
-/// stored uncompressed.
-fn docx(body: &str, footnotes: &str) -> Vec<u8> {
-    let mut parts = vec![
-        (
-            "[Content_Types].xml",
-            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_owned(),
-        ),
-        (
-            "_rels/.rels",
-            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_owned(),
-        ),
-        ("word/document.xml", format!(r#"<w:document xmlns:w="{W}"><w:body>{body}</w:body></w:document>"#)),
-    ];
-    if !footnotes.is_empty() {
-        parts.push((
-            "word/_rels/document.xml.rels",
-            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/></Relationships>"#.to_owned(),
-        ));
-        parts.push((
-            "word/footnotes.xml",
-            format!(r#"<w:footnotes xmlns:w="{W}">{footnotes}</w:footnotes>"#),
-        ));
-    }
-    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options =
-        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    for (name, xml) in parts {
-        zip.start_file(name, options).unwrap();
-        zip.write_all(xml.as_bytes()).unwrap();
-    }
-    zip.finish().unwrap().into_inner()
-}
 
 /// A cell holding `content` (paragraph content), with `tcpr` in its properties.
 fn cell_with(content: &str, tcpr: &str) -> String {
@@ -58,7 +25,7 @@ fn cell(text: &str, tcpr: &str) -> String {
 }
 
 fn markdown(body: &str, footnotes: &str) -> String {
-    to_markdown_bytes_with(&docx(body, footnotes), Format::Docx, Options::default())
+    to_markdown_bytes_with(&docx::docx(body, footnotes), Format::Docx, Options::default())
         .unwrap()
         .markdown
 }

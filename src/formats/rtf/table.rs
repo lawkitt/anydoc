@@ -10,8 +10,16 @@ use crate::shared::grid::{GridRow, build_edge_table};
 pub use crate::shared::grid::CellProp;
 
 #[derive(Default)]
+struct CellBuild {
+    blocks: Vec<Block>,
+    prop: CellProp,
+    /// The notes referenced from the cell, nested tables included.
+    notes: Vec<String>,
+}
+
+#[derive(Default)]
 struct RowBuild {
-    cells: Vec<(Vec<Block>, CellProp)>,
+    cells: Vec<CellBuild>,
     header: bool,
 }
 
@@ -22,10 +30,9 @@ struct TableBuild {
     row_props: Vec<CellProp>,
     prop_cursor: usize,
     pending_prop: CellProp,
-    /// Which of `row_props` were deleted as a tracked change (`\cldel`),
-    /// and whether the pending one is.
-    row_deleted: Vec<bool>,
-    pending_deleted: bool,
+    /// How many cells the row had when `row_props` were declared: a row may
+    /// declare its properties after its cells' text.
+    declared_after: usize,
     row: RowBuild,
     row_header: bool,
 }
@@ -36,6 +43,9 @@ pub struct TableState {
     tables: Vec<TableBuild>,
     cell_blocks: Vec<Vec<Block>>,
     cell_runs: Vec<StyledRun>,
+    cell_notes: Vec<Vec<String>>,
+    /// Notes referenced from cells deleted as a tracked change (`\cldel`).
+    pub deleted_notes: Vec<String>,
 }
 
 impl TableState {
@@ -44,6 +54,8 @@ impl TableState {
             tables: Vec::new(),
             cell_blocks: vec![Vec::new()],
             cell_runs: vec![StyledRun::default()],
+            cell_notes: vec![Vec::new()],
+            deleted_notes: Vec::new(),
         }
     }
 
@@ -67,6 +79,9 @@ impl TableState {
         while self.cell_runs.len() < depth {
             self.cell_runs.push(StyledRun::default());
         }
+        while self.cell_notes.len() < depth {
+            self.cell_notes.push(Vec::new());
+        }
     }
 
     fn cell_block_at(&mut self, depth: usize) -> &mut Vec<Block> {
@@ -86,8 +101,7 @@ impl TableState {
         t.row_props.clear();
         t.prop_cursor = 0;
         t.pending_prop = CellProp::default();
-        t.row_deleted.clear();
-        t.pending_deleted = false;
+        t.declared_after = t.row.cells.len();
         t.row_header = false;
     }
 
@@ -101,19 +115,12 @@ impl TableState {
         &mut self.table_at(depth).pending_prop
     }
 
-    /// `\cldel`: the next `\cellx`'s cell was deleted as a tracked change.
-    pub fn mark_deleted_cell(&mut self, depth: usize) {
-        self.table_at(depth).pending_deleted = true;
-    }
-
     /// `\cellxN`: seal the pending properties with the right boundary.
     pub fn declare_cell(&mut self, depth: usize, right: i64) {
         let t = self.table_at(depth);
         let mut prop = std::mem::take(&mut t.pending_prop);
         prop.right = right;
         t.row_props.push(prop);
-        let deleted = std::mem::take(&mut t.pending_deleted);
-        t.row_deleted.push(deleted);
     }
 
     /// A paragraph ended inside a cell at `depth`.
@@ -124,6 +131,7 @@ impl TableState {
         inlines: Vec<Inline>,
     ) {
         self.ensure_cell_depth(depth);
+        note_refs(&inlines, &mut self.cell_notes[depth - 1]);
         let blocks = &mut self.cell_blocks[depth - 1];
         let run = &mut self.cell_runs[depth - 1];
         if let Some(style) = style {
@@ -161,26 +169,37 @@ impl TableState {
         self.flush_cell_run(depth);
         // A deeper completed table belongs inside this cell.
         self.flush_into_cell(depth + 1, depth)?;
-        let mut blocks = std::mem::take(self.cell_block_at(depth));
+        let blocks = std::mem::take(self.cell_block_at(depth));
+        let notes = std::mem::take(&mut self.cell_notes[depth - 1]);
         let t = self.table_at(depth);
         let prop = t.row_props.get(t.prop_cursor).copied().unwrap_or_default();
-        // A cell deleted as a tracked change keeps its place in the row,
-        // empty (lawkitt/mdoc#373).
-        if t.row_deleted.get(t.prop_cursor).copied().unwrap_or(false) {
-            blocks.clear();
-        }
         t.prop_cursor += 1;
-        t.row.cells.push((blocks, prop));
+        t.row.cells.push(CellBuild { blocks, prop, notes });
         Ok(())
     }
 
-    /// `\row` / `\nestrow`: close the row (its last cell must already be
-    /// closed by the caller).
-    pub fn end_row(&mut self, depth: usize) {
+    /// `\row` / `\nestrow`: close the row. Its last cell must already be
+    /// closed by the caller, who says whether that took the row's end
+    /// (`unclosed_cell`).
+    pub fn end_row(&mut self, depth: usize, unclosed_cell: bool) {
         let t = self.table_at(depth);
         let mut row = std::mem::take(&mut t.row);
         row.header = t.row_header;
+        // Properties declared after the cells' text are the row's too, so
+        // only its end settles which cells they belong to.
+        let closed = row.cells.len() - usize::from(unclosed_cell);
+        if t.declared_after > 0 && t.declared_after == closed {
+            for (cell, prop) in row.cells.iter_mut().zip(&t.row_props) {
+                cell.prop = *prop;
+            }
+        }
+        t.declared_after = 0;
         t.prop_cursor = 0;
+        // A row that declares nothing keeps the last one's layout, but a
+        // deletion belongs to the row it was declared for.
+        for prop in t.row_props.iter_mut().chain([&mut t.pending_prop]) {
+            prop.deleted = false;
+        }
         if !row.cells.is_empty() {
             t.rows.push(row);
         }
@@ -192,9 +211,27 @@ impl TableState {
             return Ok(None);
         }
         let t = std::mem::take(&mut self.tables[depth - 1]);
-        let rows =
-            t.rows.into_iter().map(|r| GridRow { cells: r.cells, header: r.header }).collect();
-        build_edge_table(rows)
+        let mut notes: Vec<Vec<Vec<String>>> = Vec::new();
+        let rows = t
+            .rows
+            .into_iter()
+            .map(|r| {
+                let (cells, row_notes) =
+                    r.cells.into_iter().map(|c| ((c.blocks, c.prop), c.notes)).unzip();
+                notes.push(row_notes);
+                GridRow { cells, header: r.header }
+            })
+            .collect();
+        let mut deleted = Vec::new();
+        let table = build_edge_table(rows, &mut deleted)?;
+        for (row, cell) in deleted {
+            self.deleted_notes.append(&mut notes[row][cell]);
+        }
+        // A nested table's notes are its outer cell's too.
+        if depth > 1 {
+            self.cell_notes[depth - 2].extend(notes.into_iter().flatten().flatten());
+        }
+        Ok(table)
     }
 
     /// Build a finished table at `depth` into cell blocks one level up.
@@ -215,6 +252,17 @@ impl TableState {
     }
 }
 
+/// The notes referenced from `inlines`.
+pub fn note_refs(inlines: &[Inline], out: &mut Vec<String>) {
+    for inline in inlines {
+        match inline {
+            Inline::NoteRef(id) => out.push(id.clone()),
+            Inline::Link { content, .. } => note_refs(content, out),
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,7 +274,7 @@ mod tests {
         state.declare_cell(1, 1000);
         state.push_cell_paragraph(1, Some(BlockStyle::Code), vec![Inline::plain("first")]);
         state.end_cell(1, Some(BlockStyle::Code), vec![Inline::plain("second")]).unwrap();
-        state.end_row(1);
+        state.end_row(1, false);
 
         let Block::Table(table) = state.take_table(1).unwrap().unwrap() else {
             panic!("expected a table")

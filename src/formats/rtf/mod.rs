@@ -22,7 +22,7 @@ use crate::shared::math::{math_lines, omath_para_to_tex};
 use crate::shared::text::clean_text;
 use comments::{AtnDest, RtfComments};
 use lexer::{Lexer, Token};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use table::TableState;
 use tables::{LIST_LEVELS, Prelude, codepage_encoding, parse_prelude};
@@ -128,6 +128,9 @@ struct NoteFrame {
     depth: usize,
     start: usize,
     kind: NoteKind,
+    /// The note's reference was deleted as a tracked change, and the note
+    /// with it, however its own text is marked.
+    deleted: bool,
 }
 
 /// Per-instance numbering counters with restart-on-shallower semantics.
@@ -518,6 +521,10 @@ struct Destinations {
     fields: Vec<FieldFrame>,
     note_frames: Vec<NoteFrame>,
     notes: Vec<Note>,
+    /// Each note's own note references, beside `notes`.
+    note_refs: Vec<Vec<String>>,
+    /// Notes referenced from deleted notes.
+    deleted_notes: Vec<String>,
     bookmark: String,
     /// Captured `\listtext` label for the current paragraph.
     listtext: Option<String>,
@@ -548,8 +555,13 @@ impl Destinations {
             let frame = self.note_frames.pop().unwrap();
             let start = frame.start.min(inlines.len());
             let content: Vec<Inline> = inlines.drain(start..).collect();
-            if !inlines_are_empty(&content) {
+            let mut refs = Vec::new();
+            table::note_refs(&content, &mut refs);
+            if frame.deleted {
+                self.deleted_notes.extend(refs);
+            } else if !inlines_are_empty(&content) {
                 let id = format!("rtf{}", self.notes.len());
+                self.note_refs.push(refs);
                 self.notes.push(Note {
                     id: id.clone(),
                     kind: frame.kind,
@@ -998,12 +1010,7 @@ impl<'a> Parser<'a> {
             "clmrg" => self.pending_cell_prop(|p| p.merge_cont = true),
             "clvmgf" => self.pending_cell_prop(|p| p.vmerge_first = true),
             "clvmrg" => self.pending_cell_prop(|p| p.vmerge_cont = true),
-            "cldel" => {
-                if self.table_active() {
-                    let depth = self.state.itap.max(1);
-                    self.table.mark_deleted_cell(depth);
-                }
-            }
+            "cldel" => self.pending_cell_prop(|p| p.deleted = true),
             "cellx" => {
                 if self.table_active() {
                     let depth = self.state.itap.max(1);
@@ -1101,6 +1108,7 @@ impl<'a> Parser<'a> {
                     depth: self.stack.len(),
                     start: self.inlines.len(),
                     kind: NoteKind::Footnote,
+                    deleted: self.state.deleted,
                 });
             }
             "ftnalt" => {
@@ -1488,10 +1496,11 @@ impl<'a> Parser<'a> {
     }
 
     fn end_row(&mut self, depth: usize) -> Result<(), ConvertError> {
-        if self.table.has_pending_cell(depth) || !inlines_are_empty(&self.inlines) {
+        let unclosed_cell = self.table.has_pending_cell(depth) || !inlines_are_empty(&self.inlines);
+        if unclosed_cell {
             self.end_cell(depth)?;
         }
-        self.table.end_row(depth);
+        self.table.end_row(depth, unclosed_cell);
         Ok(())
     }
 
@@ -1499,6 +1508,26 @@ impl<'a> Parser<'a> {
     fn flush_runs(&mut self) {
         self.styled.flush(&mut self.blocks);
         flush_list(&mut self.blocks, &mut self.list_run);
+    }
+
+    /// The renderer also prints notes nothing references, so a note goes
+    /// with the deleted content that held its reference, and the notes it
+    /// references go with it.
+    fn leave_out_deleted_notes(&mut self) {
+        let mut open = std::mem::take(&mut self.dest.deleted_notes);
+        open.append(&mut self.table.deleted_notes);
+        let mut deleted = HashSet::new();
+        if open.is_empty() {
+            return;
+        }
+        let refs = std::mem::take(&mut self.dest.note_refs);
+        let mut refs: HashMap<&str, Vec<String>> =
+            self.dest.notes.iter().map(|n| n.id.as_str()).zip(refs).collect();
+        while let Some(id) = open.pop() {
+            open.extend(refs.remove(id.as_str()).unwrap_or_default());
+            deleted.insert(id);
+        }
+        self.dest.notes.retain(|n| !deleted.contains(&n.id));
     }
 
     fn finish(mut self) -> Result<Document, ConvertError> {
@@ -1511,6 +1540,7 @@ impl<'a> Parser<'a> {
         self.table.collapse_nested()?;
         self.flush_top_table()?;
         self.flush_runs();
+        self.leave_out_deleted_notes();
         let (comments, comments_not_extracted) = self.comments.finish();
         Ok(Document {
             blocks: self.blocks,

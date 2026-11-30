@@ -5,6 +5,7 @@
 
 mod comments;
 mod content;
+mod deleted;
 mod numbering;
 mod styles;
 mod symbols;
@@ -13,7 +14,7 @@ use crate::error::ConvertError;
 use crate::model::{Document, Note, NoteKind};
 use crate::package::Package;
 use crate::package::relationships::{Relationships, read_rels, rel_type, rels_part_for};
-use crate::package::xml::{Element, ns};
+use crate::package::xml::{Element, Node, ns};
 use crate::shared::assets::AssetSink;
 use content::Ctx;
 use numbering::Counters;
@@ -51,7 +52,9 @@ pub fn parse(bytes: &[u8]) -> Result<Document, ConvertError> {
         None => Default::default(),
     };
 
-    let doc_tree = pkg.borrow_mut().required_xml_part(&main_part)?;
+    let mut doc_tree = pkg.borrow_mut().required_xml_part(&main_part)?;
+    let mut deletions = deleted::Deletions::default();
+    deletions.leave_out_of_document(&mut doc_tree);
     let body = doc_tree
         .find(ns::W, "document")
         .and_then(|d| d.find(ns::W, "body"))
@@ -89,18 +92,26 @@ pub fn parse(bytes: &[u8]) -> Result<Document, ConvertError> {
         comments::walk_text(body, anchors);
     }
 
-    // The renderer also prints notes nothing references, so a note whose
-    // references all lie in deleted content goes with them
-    // (lawkitt/mdoc#395).
-    let deleted_notes = deleted_note_refs(body);
-    let mut notes = Vec::new();
+    let mut note_parts = Vec::new();
     for (part, root_name, elem_name, prefix, kind) in [
         (footnotes_part, "footnotes", "footnote", "fn", NoteKind::Footnote),
         (endnotes_part, "endnotes", "endnote", "en", NoteKind::Endnote),
     ] {
-        let Some(tree) = pkg.borrow_mut().optional_xml_part(&part)? else {
+        let Some(mut tree) = pkg.borrow_mut().optional_xml_part(&part)? else {
             continue;
         };
+        for root in tree.children.iter_mut().filter_map(Node::as_elem_mut) {
+            for note in root.children.iter_mut().filter_map(Node::as_elem_mut) {
+                if let Some(id) = note_id(note, elem_name, prefix) {
+                    deletions.leave_out_of_note(id, note);
+                }
+            }
+        }
+        note_parts.push((part, tree, root_name, elem_name, prefix, kind));
+    }
+    let deleted_notes = deletions.notes();
+    let mut notes = Vec::new();
+    for (part, tree, root_name, elem_name, prefix, kind) in note_parts {
         let Some(root) = tree.find(ns::W, root_name) else {
             continue;
         };
@@ -116,8 +127,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document, ConvertError> {
             ) {
                 continue;
             }
-            let Some(id) = note.attr(ns::W, "id") else { continue };
-            let id = format!("{prefix}{id}");
+            let Some(id) = note_id(note, elem_name, prefix) else { continue };
             if deleted_notes.contains(&id) {
                 continue;
             }
@@ -143,47 +153,10 @@ pub fn parse(bytes: &[u8]) -> Result<Document, ConvertError> {
     })
 }
 
-/// The notes (`fn<id>`, `en<id>`) the body references only from deleted
-/// content: a tracked deletion (`w:del`), the old place of a move
-/// (`w:moveFrom`) or a deleted table cell (`w:cellDel`).
-fn deleted_note_refs(body: &Element) -> std::collections::HashSet<String> {
-    fn walk(
-        elem: &Element,
-        deleted: bool,
-        kept: &mut std::collections::HashSet<String>,
-        gone: &mut std::collections::HashSet<String>,
-    ) {
-        for child in elem.child_elems() {
-            let in_w = child.ns.as_deref() == Some(ns::W);
-            let deleted = deleted
-                || (in_w
-                    && match child.local.as_str() {
-                        "del" | "moveFrom" => true,
-                        "tc" => child
-                            .find(ns::W, "tcPr")
-                            .is_some_and(|p| p.find(ns::W, "cellDel").is_some()),
-                        _ => false,
-                    });
-            let prefix = match child.local.as_str() {
-                "footnoteReference" if in_w => Some("fn"),
-                "endnoteReference" if in_w => Some("en"),
-                _ => None,
-            };
-            if let (Some(prefix), Some(id)) = (prefix, child.attr(ns::W, "id")) {
-                let id = format!("{prefix}{id}");
-                if deleted {
-                    gone.insert(id)
-                } else {
-                    kept.insert(id)
-                };
-            }
-            walk(child, deleted, kept, gone);
-        }
-    }
-    let (mut kept, mut gone) = Default::default();
-    walk(body, false, &mut kept, &mut gone);
-    gone.retain(|id| !kept.contains(id));
-    gone
+/// The id a note's references carry in the model (`fn<id>`, `en<id>`).
+fn note_id(elem: &Element, elem_name: &str, prefix: &str) -> Option<String> {
+    let id = elem.is(ns::W, elem_name).then(|| elem.attr(ns::W, "id"))??;
+    Some(format!("{prefix}{id}"))
 }
 
 /// Path of a typed related part, resolved against the main part; falls back

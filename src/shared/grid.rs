@@ -23,6 +23,9 @@ pub struct CellProp {
     /// The cell's right boundary in twips - vertical merge chains match on
     /// actual boundaries, not cell ordinals.
     pub right: i64,
+    /// Deleted as a tracked change: the cell keeps its place, empty, and so
+    /// does each continuation merged into it.
+    pub deleted: bool,
 }
 
 /// One logical row: its cells with their properties, and whether the row is
@@ -33,9 +36,17 @@ pub struct GridRow {
     pub header: bool,
 }
 
-/// Assemble logical rows into the canonical grid.
-pub fn build_edge_table(rows: Vec<GridRow>) -> Result<Option<Block>, ConvertError> {
+/// Assemble logical rows into the canonical grid. The cells whose content
+/// was deleted with them (by row and index in the row) go to `deleted`.
+pub fn build_edge_table(
+    rows: Vec<GridRow>,
+    deleted: &mut Vec<(usize, usize)>,
+) -> Result<Option<Block>, ConvertError> {
     struct Origin {
+        /// The first cell's index in its row, for `deleted`.
+        cell: usize,
+        merged: usize,
+        deleted: bool,
         blocks: Vec<Block>,
         /// Half-open global column range.
         col_l: usize,
@@ -78,22 +89,35 @@ pub fn build_edge_table(rows: Vec<GridRow>) -> Result<Option<Block>, ConvertErro
     let col_of = |x: i64| -> usize { clusters.partition_point(|&c| c < x - EDGE_TOLERANCE) };
 
     let mut rows: Vec<Vec<Origin>> = Vec::new();
-    for row in rows_edged {
+    for (r, row) in rows_edged.into_iter().enumerate() {
         let mut out: Vec<Origin> = Vec::new();
         let mut col = 0usize;
-        let mut cells = row.into_iter().peekable();
-        while let Some((blocks, prop)) = cells.next() {
-            let mut merged_blocks = blocks;
+        let mut cells = row.into_iter().enumerate().peekable();
+        while let Some((cell, (blocks, prop))) = cells.next() {
+            let mut merged_blocks = Vec::new();
+            let mut merged = 0;
+            let mut fold = |k: usize, blocks: Vec<Block>, gone: bool| {
+                merged += 1;
+                if gone {
+                    deleted.push((r, k));
+                } else {
+                    merged_blocks.extend(blocks);
+                }
+            };
+            fold(cell, blocks, prop.deleted);
             let mut right = prop.right;
             if prop.merge_first {
-                while cells.peek().is_some_and(|(_, p)| p.merge_cont) {
-                    let (b, p) = cells.next().unwrap();
-                    merged_blocks.extend(b);
+                while cells.peek().is_some_and(|(_, (_, p))| p.merge_cont) {
+                    let (k, (b, p)) = cells.next().unwrap();
+                    fold(k, b, prop.deleted || p.deleted);
                     right = p.right;
                 }
             }
             let col_r = (col_of(right) + 1).max(col + 1);
             out.push(Origin {
+                cell,
+                merged,
+                deleted: prop.deleted,
                 blocks: merged_blocks,
                 col_l: col,
                 col_r,
@@ -115,6 +139,10 @@ pub fn build_edge_table(rows: Vec<GridRow>) -> Result<Option<Block>, ConvertErro
             if rows[r][i].covered {
                 if let Some(&(orow, oidx)) = active.get(&range) {
                     rows[orow][oidx].row_span += 1;
+                    if rows[orow][oidx].deleted {
+                        let gone = &rows[r][i];
+                        deleted.extend((0..gone.merged).map(|k| (r, gone.cell + k)));
+                    }
                     next_active.insert(range, (orow, oidx));
                     continue;
                 }
