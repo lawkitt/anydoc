@@ -183,9 +183,8 @@ impl TableState {
         self.tables.get(depth - 1).is_some_and(TableBuild::row_open)
     }
 
-    /// The blocks of the cell being built at `depth`.
+    /// The blocks of the cell being built at `depth`, an open run aside.
     pub fn cell_blocks(&mut self, depth: usize) -> usize {
-        self.flush_cell_run(depth);
         self.cell_block_at(depth).len()
     }
 
@@ -247,9 +246,11 @@ impl TableState {
     fn close_into_cell(&mut self, depth: usize) -> Result<(), ConvertError> {
         self.flush_into_cell(depth, depth - 1)?;
         self.flush_cell_run(depth);
-        self.flush_cell_run(depth - 1);
         let blocks = std::mem::take(&mut self.cell_blocks[depth - 1]);
-        self.cell_blocks[depth - 2].extend(blocks);
+        if !blocks.is_empty() {
+            self.flush_cell_run(depth - 1);
+            self.cell_blocks[depth - 2].extend(blocks);
+        }
         let notes = std::mem::take(&mut self.cell_notes[depth - 1]);
         self.cell_notes[depth - 2].extend(notes);
         Ok(())

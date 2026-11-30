@@ -125,6 +125,14 @@ fn a_text_box_between_nested_cells_and_their_row_end_leaves_the_row_open() {
 }
 
 #[test]
+fn an_object_result_in_a_code_block_in_a_cell_leaves_it_whole() {
+    let markdown = markdown(
+        r"{\rtf1{\stylesheet{\s1 Source Code;}}\trowd\cellx3000\cellx6000\pard\intbl Owner\cell\pard\intbl\s1 line1\par line2 {\object{\*\objdata 00}{\result \pard X}}\cell\row\pard End.\par}",
+    );
+    holds(&markdown, &["`line1 line2 X`"]);
+}
+
+#[test]
 fn an_equation_that_ends_with_its_text_box_stays_in_it() {
     let markdown =
         in_cell(&format!("Owner{} signs", text_box(r"\pard Box \mmath{\*\moMath{\mr x}}")));

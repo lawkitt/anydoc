@@ -420,6 +420,21 @@ fn rtf_cases() -> Vec<Case> {
             &["Live text", "After"],
         ),
         case(
+            r"live text of a box in a nested cell, its state shallower than the cell",
+            r"\trowd\cellx6000\pard\intbl\itap2 Nested live{\pard\intbl\itap1\shptxt \trowd\cellx1000\cldel\cellx2000\pard\intbl Box live\cell\pard Box end}\nestcell{\*\nesttableprops\trowd\cellx3000\nestrow}\pard\intbl\itap1\cell\row",
+            &["Nested live", "Box live", "Box end"],
+        ),
+        case(
+            r"an equation of its own paragraph in a deleted cell left open",
+            &left_open(r"\pard\intbl {\mmath\pard{\*\moMath{\mr Marisol}}}\pard"),
+            kept,
+        ),
+        case(
+            r"text of a deleted cell after a paragraph its groups began",
+            &left_open(r"\pard Box end{{\par\pard Marisol}\intbl}"),
+            &["Head", "Live text", "Kept", "Box live", "Box end", "After"],
+        ),
+        case(
             r"nested text of no row in a deleted cell left open",
             &left_open(r"\pard\intbl\itap2 Marisol{\footnote Quenby}"),
             kept,
