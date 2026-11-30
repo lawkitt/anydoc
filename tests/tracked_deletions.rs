@@ -405,6 +405,21 @@ fn rtf_cases() -> Vec<Case> {
             &["Live text", "Kept", "Box live"],
         ),
         case(
+            r"an object result of no group in a deleted cell",
+            &left_open(r"\pard\intbl \object{\*\objdata 00}\result \pard Marisol\par\cell\row"),
+            kept,
+        ),
+        case(
+            r"live text of a text box before an empty group of an open deleted cell",
+            &left_open(r"\pard Box end {\deleted\pard\intbl Marisol\par}"),
+            &["Head", "Live text", "Kept", "Box live", "Box end", "After"],
+        ),
+        case(
+            r"a suppressed text box of no group, in a deleted cell",
+            r"}}\trowd\cellx3000\cldel\cellx6000\pard\intbl Live text\cell Marisol \*\shpinst \shptxt \pard {\b Quenby} Quenby}\cell\row\pard After\par",
+            &["Live text", "After"],
+        ),
+        case(
             r"nested text of no row in a deleted cell left open",
             &left_open(r"\pard\intbl\itap2 Marisol{\footnote Quenby}"),
             kept,
