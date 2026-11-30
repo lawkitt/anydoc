@@ -175,14 +175,23 @@ impl TableState {
         self.tables.get(depth - 1).is_some_and(TableBuild::row_open)
     }
 
-    /// Move unfinished cell content at `depth` into the enclosing cell.
-    pub fn spill_cell(&mut self, depth: usize) {
+    /// The blocks of the cell being built at `depth`.
+    pub fn cell_blocks(&mut self, depth: usize) -> usize {
+        self.flush_cell_run(depth);
+        self.cell_block_at(depth).len()
+    }
+
+    /// Close `depth` into the enclosing cell: its finished table, then cell
+    /// content there of no row, which is that cell's own.
+    pub fn close_into_cell(&mut self, depth: usize) -> Result<(), ConvertError> {
+        self.flush_into_cell(depth, depth - 1)?;
         self.flush_cell_run(depth);
         self.flush_cell_run(depth - 1);
         let blocks = std::mem::take(&mut self.cell_blocks[depth - 1]);
         self.cell_blocks[depth - 2].extend(blocks);
         let notes = std::mem::take(&mut self.cell_notes[depth - 1]);
         self.cell_notes[depth - 2].extend(notes);
+        Ok(())
     }
 
     /// `\cell` / `\nestcell`: close the cell, folding in any completed

@@ -49,6 +49,10 @@ fn a_text_box_in_a_table_cell_stays_in_it() {
         // An object's one-paragraph result is part of the line.
         (r"Owner {\object{\*\objdata 00}{\result \pard E}} signs".into(), "Owner E signs"),
         (
+            r"Owner{\object{\*\objdata 00}{\result \pard First\par Second}} signs".into(),
+            "First<br>Second<br>Owner signs",
+        ),
+        (
             format!(
                 r#"{{\field{{\*\fldinst HYPERLINK "https://example.com"}}{{\fldrslt Owner{one}}}}} signs"#
             ),
@@ -87,10 +91,39 @@ fn a_table_in_a_text_box_in_a_cell_stays_in_it() {
     let markdown = in_cell(&format!(
         "Owner{} signs",
         text_box(
-            r"\pard\par\trowd\cellx1000\cellx2000\pard\intbl Inner\cell Next\cell\row\pard Tail\par"
+            r"\pard First\par\trowd\cellx1000\cellx2000\pard\intbl Inner\cell Next\cell\row\pard Middle\par\trowd\cellx1000\pard\intbl Last\cell\row\pard Tail\par"
         )
     ));
-    holds(&markdown, &["Party", "Landlord", "Inner", "Next", "Tail", "Owner signs", "End."]);
+    holds(
+        &markdown,
+        &["| Landlord | First<br>Inner<br>Next<br>Middle<br>Last<br>Tail<br>Owner signs |"],
+    );
+}
+
+#[test]
+fn an_unclosed_row_in_a_text_box_keeps_its_nested_table() {
+    let markdown = in_cell(&format!(
+        "Owner{} signs",
+        text_box(
+            r"\trowd\cellx1000\cellx2000\pard\intbl First\cell\pard\intbl\itap2 Inner\nestcell{\*\nesttableprops\trowd\cellx1000\nestrow}"
+        )
+    ));
+    holds(&markdown, &["| Landlord | First<br>Inner<br>Owner signs |"]);
+}
+
+#[test]
+fn an_equation_that_ends_with_its_text_box_stays_in_it() {
+    let markdown =
+        in_cell(&format!("Owner{} signs", text_box(r"\pard Box \mmath{\*\moMath{\mr x}}")));
+    holds(&markdown, &["| Landlord | Box $x$<br>Owner signs |"]);
+}
+
+#[test]
+fn a_text_box_unclosed_after_a_row_in_it_keeps_the_anchor_in_its_cell() {
+    let markdown = markdown(
+        r"{\rtf1 \trowd\cellx3000\cellx6000\pard\intbl Party\cell Role\cell\row\trowd\cellx3000\cellx6000\pard\intbl Landlord\cell Owner{\shp{\*\shpinst{\shptxt \pard\intbl Box{\shp{\*\shpinst{\shptxt \pard\intbl Two",
+    );
+    holds(&markdown, &["| Landlord | Two<br>Box<br>Owner |"]);
 }
 
 #[test]

@@ -147,8 +147,11 @@ struct BoxFrame {
     inlines: Vec<Inline>,
     listtext: Option<String>,
     math_display: bool,
-    /// An object's result, whose only paragraph is part of the anchor's.
+    /// An object's result: if it is one paragraph, that is part of the
+    /// anchor's.
     in_line: bool,
+    /// The blocks the cell held when the box opened.
+    cell_blocks: usize,
 }
 
 /// Per-instance numbering counters with restart-on-shallower semantics.
@@ -739,37 +742,7 @@ impl<'a> Parser<'a> {
                         math.open_group(self.stack.len())?;
                     }
                 }
-                Token::Close => {
-                    self.flush_pending();
-                    if self.boxes.last().is_some_and(|b| b.depth >= self.stack.len()) {
-                        self.close_box()?;
-                    }
-                    let closing = self.state.atn;
-                    match self.stack.pop() {
-                        Some(prev) => self.state = prev,
-                        None => self.recovered = true,
-                    }
-                    if closing != self.state.atn {
-                        self.comments.close(closing);
-                    }
-                    let depth = self.stack.len();
-                    self.dest.close_fields(depth, &mut self.inlines);
-                    self.dest.close_notes(depth, &mut self.inlines);
-                    self.dest
-                        .close_bookmark(self.state.capture == Capture::Bookmark, &mut self.inlines);
-                    // The pict destination finishes when the stack unwinds
-                    // past its own group (inner property groups close first).
-                    if self.dest.pict.as_ref().is_some_and(|p| self.stack.len() < p.depth) {
-                        self.finish_pict()?;
-                    }
-                    if let Some(math) = &mut self.dest.math {
-                        if self.stack.len() < math.depth {
-                            self.finish_math();
-                        } else {
-                            math.close_groups(self.stack.len());
-                        }
-                    }
-                }
+                Token::Close => self.close_group()?,
                 Token::Word { name, param } => self.control_word(name, param)?,
                 Token::Symbol(b) => self.control_symbol(b),
                 Token::Hex(b) | Token::Byte(b) => {
@@ -806,9 +779,45 @@ impl<'a> Parser<'a> {
         self.flush_pending();
         self.finish_math();
         while !self.boxes.is_empty() {
-            self.close_box()?;
+            self.close_group()?;
         }
         self.end_paragraph()
+    }
+
+    fn close_group(&mut self) -> Result<(), ConvertError> {
+        self.flush_pending();
+        let inside = self.state;
+        let closing = self.state.atn;
+        match self.stack.pop() {
+            Some(prev) => self.state = prev,
+            None => self.recovered = true,
+        }
+        if closing != self.state.atn {
+            self.comments.close(closing);
+        }
+        let depth = self.stack.len();
+        self.dest.close_fields(depth, &mut self.inlines);
+        self.dest.close_notes(depth, &mut self.inlines);
+        self.dest.close_bookmark(self.state.capture == Capture::Bookmark, &mut self.inlines);
+        // The pict destination finishes when the stack unwinds
+        // past its own group (inner property groups close first).
+        if self.dest.pict.as_ref().is_some_and(|p| self.stack.len() < p.depth) {
+            self.finish_pict()?;
+        }
+        if let Some(math) = &mut self.dest.math {
+            if self.stack.len() < math.depth {
+                self.finish_math();
+            } else {
+                math.close_groups(self.stack.len());
+            }
+        }
+        // Whatever ended with the group went into the box's last paragraph.
+        if self.boxes.last().is_some_and(|b| b.depth > self.stack.len() || b.depth == 0) {
+            let outside = std::mem::replace(&mut self.state, inside);
+            self.close_box()?;
+            self.state = outside;
+        }
+        Ok(())
     }
 
     fn accepts_text(&self) -> bool {
@@ -1208,6 +1217,7 @@ impl<'a> Parser<'a> {
             listtext: self.dest.listtext.take(),
             math_display: std::mem::take(&mut self.dest.math_display),
             in_line: word == "result",
+            cell_blocks: self.table.cell_blocks(cell),
         });
         self.state.box_cell = cell;
         self.state.in_table = false;
@@ -1219,9 +1229,6 @@ impl<'a> Parser<'a> {
     /// tables goes into the cell, and the paragraph it is anchored in goes on.
     fn close_box(&mut self) -> Result<(), ConvertError> {
         let Some(frame) = self.boxes.pop() else { return Ok(()) };
-        let outside = frame.depth.saturating_sub(1);
-        self.dest.close_fields(outside, &mut self.inlines);
-        self.dest.close_notes(outside, &mut self.inlines);
         // What is left is the box's last paragraph, unless a row of a table
         // in the box is open.
         let depths = frame.cell + 1..=self.table.depth();
@@ -1230,13 +1237,10 @@ impl<'a> Parser<'a> {
         for depth in depths.rev() {
             if self.table.row_open(depth) {
                 self.end_row(depth)?;
-            } else {
-                // `\intbl` paragraphs of no row are the box's own.
-                self.table.spill_cell(depth);
             }
+            self.table.close_into_cell(depth)?;
         }
-        self.table.collapse_nested(frame.cell)?;
-        if frame.in_line {
+        if frame.in_line && self.table.cell_blocks(frame.cell) == frame.cell_blocks {
             self.inlines = frame.inlines;
             self.inlines.extend(after);
             self.dest.math_display |= frame.math_display;
@@ -1482,6 +1486,10 @@ impl<'a> Parser<'a> {
         let math_display = std::mem::take(&mut self.dest.math_display);
 
         if let Some(depth) = self.cell_depth() {
+            // A box's text after its table follows it.
+            if !self.state.in_table && !inlines_are_empty(&inlines) {
+                self.table.collapse_nested(depth)?;
+            }
             self.table.push_cell_paragraph(depth, self.state.block, inlines);
             return Ok(());
         }
@@ -1612,6 +1620,8 @@ impl<'a> Parser<'a> {
     }
 
     fn end_row(&mut self, depth: usize) -> Result<(), ConvertError> {
+        // A nested table in a cell left open is that cell's.
+        self.table.collapse_nested(depth)?;
         if self.cell_pending(depth) {
             self.end_cell(depth)?;
         }
@@ -1647,6 +1657,7 @@ impl<'a> Parser<'a> {
 
     fn finish(mut self) -> Result<Document, ConvertError> {
         for depth in (1..=self.table.depth()).rev() {
+            self.table.collapse_nested(depth)?;
             if self.table.has_partial_row(depth) {
                 self.end_row(depth)?;
             }

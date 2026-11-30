@@ -319,6 +319,36 @@ fn rtf_cases() -> Vec<Case> {
             &["Head", "Live text", "Kept", "Box live", "After"],
         ),
         case(
+            r"a nested table in an unclosed deleted cell of a table in a text box",
+            &format!(
+                r"{rows}\trowd\cellx3000\cellx6000\pard\intbl Live text\cell Kept{}\cell\row\pard After\par",
+                in_box(
+                    r"\trowd\cellx2000\cldel\cellx4000\pard\intbl Box live\cell\pard\intbl\itap2 Marisol{\footnote Quenby}\nestcell{\*\nesttableprops\trowd\cellx1000\nestrow}"
+                )
+            ),
+            &["Head", "Live text", "Kept", "Box live", "After"],
+        ),
+        case(
+            r"an equation that ends with a text box in an unclosed deleted cell of its table",
+            &format!(
+                r"{rows}\trowd\cellx3000\cellx6000\pard\intbl Live text\cell Kept{}\cell\row\pard After\par",
+                in_box(
+                    r"\trowd\cellx2000\cldel\cellx4000\pard\intbl Box live\cell\mmath{\*\moMath{\mr Marisol}}"
+                )
+            ),
+            &["Head", "Live text", "Kept", "Box live", "After"],
+        ),
+        case(
+            r"an unclosed text box in an unclosed deleted cell",
+            r"\trowd\cellx3000\cldel\cellx6000\pard\intbl Live text\cell Marisol{\footnote Quenby}{\shp{\*\shpinst{\shptxt \pard\intbl Marisol{\footnote Quenby}",
+            text,
+        ),
+        case(
+            r"a nested table in an unclosed deleted cell",
+            r"\trowd\cellx3000\cldel\cellx6000\pard\intbl Live text\cell\pard\intbl\itap2 Marisol{\footnote Quenby}\nestcell{\*\nesttableprops\trowd\cellx1000\nestrow}",
+            text,
+        ),
+        case(
             r"body text between a row's \cldel and its cells",
             &format!(
                 r"{rows}\trowd\cldel\cellx3000\cellx6000\pard Live text\par\pard\intbl Marisol\cell Last live\cell\row\pard After\par"
