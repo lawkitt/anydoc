@@ -34,8 +34,16 @@ struct TableBuild {
     /// `row_props` were declared: a row may declare them after its cells'
     /// text.
     declared_after: usize,
+    /// A `\trowd` whose row has not ended yet.
+    declared: bool,
     row: RowBuild,
     row_header: bool,
+}
+
+impl TableBuild {
+    fn row_open(&self) -> bool {
+        self.declared || !self.row.cells.is_empty()
+    }
 }
 
 /// Table builders indexed by nesting depth - 1, plus the per-depth pending
@@ -60,9 +68,9 @@ impl TableState {
         }
     }
 
-    /// Deepest depth with a builder allocated.
+    /// Deepest depth with a builder or cell content allocated.
     pub fn depth(&self) -> usize {
-        self.tables.len()
+        self.tables.len().max(self.cell_blocks.len())
     }
 
     fn table_at(&mut self, depth: usize) -> &mut TableBuild {
@@ -103,6 +111,7 @@ impl TableState {
         t.row_props.clear();
         t.prop_cursor = 0;
         t.pending_prop = CellProp::default();
+        t.declared = true;
         t.declared_after = t.row.cells.len() + usize::from(pending);
         t.row_header = false;
     }
@@ -160,6 +169,22 @@ impl TableState {
             || self.tables.get(depth - 1).is_some_and(|t| !t.row.cells.is_empty())
     }
 
+    /// Whether a row at `depth` was declared, or a cell of it closed, and it
+    /// has not ended.
+    pub fn row_open(&self, depth: usize) -> bool {
+        self.tables.get(depth - 1).is_some_and(TableBuild::row_open)
+    }
+
+    /// Move unfinished cell content at `depth` into the enclosing cell.
+    pub fn spill_cell(&mut self, depth: usize) {
+        self.flush_cell_run(depth);
+        self.flush_cell_run(depth - 1);
+        let blocks = std::mem::take(&mut self.cell_blocks[depth - 1]);
+        self.cell_blocks[depth - 2].extend(blocks);
+        let notes = std::mem::take(&mut self.cell_notes[depth - 1]);
+        self.cell_notes[depth - 2].extend(notes);
+    }
+
     /// `\cell` / `\nestcell`: close the cell, folding in any completed
     /// deeper table.
     pub fn end_cell(
@@ -195,6 +220,7 @@ impl TableState {
             }
         }
         t.declared_after = 0;
+        t.declared = false;
         t.prop_cursor = 0;
         // A row that declares nothing keeps the last one's layout, but a
         // deletion belongs to the row it was declared for.
@@ -211,7 +237,13 @@ impl TableState {
         if self.tables.len() < depth || self.tables[depth - 1].rows.is_empty() {
             return Ok(None);
         }
-        let t = std::mem::take(&mut self.tables[depth - 1]);
+        // A row still being built is not the finished table's.
+        let open = &mut self.tables[depth - 1];
+        let t = if open.row_open() {
+            TableBuild { rows: std::mem::take(&mut open.rows), ..TableBuild::default() }
+        } else {
+            std::mem::take(open)
+        };
         let mut notes: Vec<Vec<Vec<String>>> = Vec::new();
         let rows = t
             .rows
@@ -244,9 +276,10 @@ impl TableState {
         Ok(())
     }
 
-    /// Collapse any dangling nested tables outward into their parent cells.
-    pub fn collapse_nested(&mut self) -> Result<(), ConvertError> {
-        for depth in (2..=self.tables.len()).rev() {
+    /// Collapse any finished tables nested deeper than `cell` outward into
+    /// their parent cells.
+    pub fn collapse_nested(&mut self, cell: usize) -> Result<(), ConvertError> {
+        for depth in (cell + 1..=self.tables.len()).rev() {
             self.flush_into_cell(depth, depth - 1)?;
         }
         Ok(())

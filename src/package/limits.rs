@@ -53,6 +53,10 @@ pub const MAX_DOC_RUNS: usize = 1_000_000;
 /// deepens a tree that is walked and dropped recursively.
 pub const MAX_RTF_GROUP_DEPTH: usize = 1024;
 
+/// Maximum depth of an RTF table cell that holds a text box. Boxes let tables
+/// nest past `\itap`'s 8 levels, in a tree that is walked recursively.
+pub const MAX_RTF_TABLE_DEPTH: usize = 64;
+
 /// Maximum bytes of a spreadsheet number-format code. Real format codes run
 /// to a few dozen characters; the parser expands each one into several live
 /// vectors, so an unbounded `formatCode` attribute amplifies a small archive
