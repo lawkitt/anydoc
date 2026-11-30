@@ -30,8 +30,9 @@ struct TableBuild {
     row_props: Vec<CellProp>,
     prop_cursor: usize,
     pending_prop: CellProp,
-    /// How many cells the row had when `row_props` were declared: a row may
-    /// declare its properties after its cells' text.
+    /// How many cells the row had, the last perhaps not closed yet, when
+    /// `row_props` were declared: a row may declare them after its cells'
+    /// text.
     declared_after: usize,
     row: RowBuild,
     row_header: bool,
@@ -95,13 +96,14 @@ impl TableState {
         self.cell_runs[depth - 1].flush(blocks);
     }
 
-    /// `\trowd`: reset the row's declared properties.
-    pub fn begin_row(&mut self, depth: usize) {
+    /// `\trowd`: reset the row's declared properties. `pending` is whether
+    /// a cell's text came before it, not closed yet.
+    pub fn begin_row(&mut self, depth: usize, pending: bool) {
         let t = self.table_at(depth);
         t.row_props.clear();
         t.prop_cursor = 0;
         t.pending_prop = CellProp::default();
-        t.declared_after = t.row.cells.len();
+        t.declared_after = t.row.cells.len() + usize::from(pending);
         t.row_header = false;
     }
 
@@ -147,7 +149,8 @@ impl TableState {
     /// Whether unfinished cell content is pending at `depth`.
     pub fn has_pending_cell(&mut self, depth: usize) -> bool {
         self.flush_cell_run(depth);
-        !self.cell_block_at(depth).is_empty()
+        // A code paragraph's text keeps no note reference.
+        !self.cell_block_at(depth).is_empty() || !self.cell_notes[depth - 1].is_empty()
     }
 
     /// Whether a row at `depth` is partially built (pending cell content or
@@ -178,17 +181,15 @@ impl TableState {
         Ok(())
     }
 
-    /// `\row` / `\nestrow`: close the row. Its last cell must already be
-    /// closed by the caller, who says whether that took the row's end
-    /// (`unclosed_cell`).
-    pub fn end_row(&mut self, depth: usize, unclosed_cell: bool) {
+    /// `\row` / `\nestrow`: close the row (its last cell must already be
+    /// closed by the caller).
+    pub fn end_row(&mut self, depth: usize) {
         let t = self.table_at(depth);
         let mut row = std::mem::take(&mut t.row);
         row.header = t.row_header;
         // Properties declared after the cells' text are the row's too, so
         // only its end settles which cells they belong to.
-        let closed = row.cells.len() - usize::from(unclosed_cell);
-        if t.declared_after > 0 && t.declared_after == closed {
+        if t.declared_after > 0 && t.declared_after == row.cells.len() {
             for (cell, prop) in row.cells.iter_mut().zip(&t.row_props) {
                 cell.prop = *prop;
             }
@@ -270,11 +271,11 @@ mod tests {
     #[test]
     fn styled_paragraphs_are_grouped_within_one_cell() {
         let mut state = TableState::new();
-        state.begin_row(1);
+        state.begin_row(1, false);
         state.declare_cell(1, 1000);
         state.push_cell_paragraph(1, Some(BlockStyle::Code), vec![Inline::plain("first")]);
         state.end_cell(1, Some(BlockStyle::Code), vec![Inline::plain("second")]).unwrap();
-        state.end_row(1, false);
+        state.end_row(1);
 
         let Block::Table(table) = state.take_table(1).unwrap().unwrap() else {
             panic!("expected a table")

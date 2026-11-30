@@ -285,6 +285,16 @@ fn rtf_cases() -> Vec<Case> {
             text,
         ),
         case(
+            r"\cldel of a row a new \trowd cuts short, the cell after it unclosed",
+            r"\trowd\cldel\cellx3000\cellx6000\pard\intbl Marisol Quenby\cell\trowd\cellx3000\cellx6000\pard\intbl Live text\row\pard\par",
+            text,
+        ),
+        case(
+            r"\cldel of a \trowd that cuts a row short, the cell after it unclosed",
+            r"\trowd\cellx3000\cellx6000\pard\intbl Live text\cell\trowd\cldel\cellx3000\cellx6000\pard\intbl Marisol Quenby\row\pard\par",
+            text,
+        ),
+        case(
             r"\cldel after \nestcell, the next nested row live",
             r"\trowd\cellx9000\pard\intbl Live text\par\pard\intbl\itap2 Inner live\nestcell Marisol Quenby\nestcell{\*\nesttableprops\trowd\cellx3000\cldel\cellx6000\nestrow}\pard\intbl\itap2 Second\nestcell Row live\nestcell{\*\nesttableprops\trowd\cellx3000\cellx6000\nestrow}\pard\intbl\itap1\cell\row\pard\par",
             &["Live text", "Inner live", "Second", "Row live"],
@@ -313,6 +323,16 @@ fn rtf_cases() -> Vec<Case> {
         case(
             r"a footnote in a code paragraph in a \cldel cell",
             r"{\stylesheet{\s1 Source Code;}}\trowd\cellx3000\cldel\cellx6000\pard\intbl Live text{\footnote Live note}\cell\pard\intbl\s1 Sent{\footnote Marisol Quenby}\cell\row\pard\par",
+            both,
+        ),
+        case(
+            r"a footnote alone in an unclosed code paragraph in a \cldel cell",
+            r"{\stylesheet{\s1 Source Code;}}\trowd\cellx3000\cldel\cellx6000\pard\intbl Live text{\footnote Live note}\cell\pard\intbl\s1 {\footnote Marisol Quenby}\par\row\pard\par",
+            both,
+        ),
+        case(
+            r"a live footnote alone in an unclosed code paragraph, before a \cldel cell",
+            r"{\stylesheet{\s1 Source Code;}}\trowd\cellx3000\cellx6000\pard\intbl Live text\cell\pard\intbl\s1 {\footnote Live note}\par\row\trowd\cldel\cellx3000\cellx6000\pard\intbl Marisol Quenby\cell Next\cell\row\pard\par",
             both,
         ),
         case(

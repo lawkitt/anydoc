@@ -996,8 +996,10 @@ impl<'a> Parser<'a> {
             }
             "trowd" => {
                 if self.table_active() {
+                    self.flush_pending();
                     let depth = self.state.itap.max(1);
-                    self.table.begin_row(depth);
+                    let pending = self.cell_pending(depth);
+                    self.table.begin_row(depth, pending);
                 }
             }
             "trhdr" => {
@@ -1495,12 +1497,16 @@ impl<'a> Parser<'a> {
         self.table.end_cell(depth, self.state.block, inlines)
     }
 
+    /// Whether a cell's content is waiting for its `\cell`.
+    fn cell_pending(&mut self, depth: usize) -> bool {
+        self.table.has_pending_cell(depth) || !inlines_are_empty(&self.inlines)
+    }
+
     fn end_row(&mut self, depth: usize) -> Result<(), ConvertError> {
-        let unclosed_cell = self.table.has_pending_cell(depth) || !inlines_are_empty(&self.inlines);
-        if unclosed_cell {
+        if self.cell_pending(depth) {
             self.end_cell(depth)?;
         }
-        self.table.end_row(depth, unclosed_cell);
+        self.table.end_row(depth);
         Ok(())
     }
 
