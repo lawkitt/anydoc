@@ -441,7 +441,7 @@ fn rtf_cases() -> Vec<Case> {
         ),
         case(
             r"text before a box of its group in a deleted cell left open",
-            &left_open(r"\pard\intbl {\pard Marisol \shptxt \pard Quenby}\pard"),
+            &left_open(r"\pard\intbl {\pard Marisol \shptxt \pard Box end}\pard"),
             kept,
         ),
         case(
