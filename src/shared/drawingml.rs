@@ -11,10 +11,12 @@ use crate::package::xml::{Element, ns};
 use crate::shared::text::clean_text;
 
 /// A chart part as blocks: bold title paragraph plus a categories x series
-/// table built from the cached display strings. A table past the grid budget
-/// (\MAX_GRID_SLOTS\) fails the conversion rather than allocate it: series
-/// whose points sit at different indices each add rows.
-pub fn chart_blocks(root: &Element) -> Result<Vec<Block>, ConvertError> {
+/// table built from the cached display strings. Each table's grid positions
+/// are charged to `grid_slots`, the conversion's running total, and past the
+/// grid budget (`MAX_GRID_SLOTS`) the conversion fails rather than allocate:
+/// series whose points sit at different indices each add rows, and one
+/// chart part can be referenced many times.
+pub fn chart_blocks(root: &Element, grid_slots: &mut u64) -> Result<Vec<Block>, ConvertError> {
     let mut blocks = Vec::new();
     let title = root
         .first_descendant(ns::CHART, "title")
@@ -77,10 +79,11 @@ pub fn chart_blocks(root: &Element) -> Result<Vec<Block>, ConvertError> {
     if !series.is_empty() && (!categories.is_empty() || !higher_labels.is_empty()) {
         let slots = (categories.len() as u64 + higher_labels.len() as u64 + 1)
             .saturating_mul(series.len() as u64 + 1);
-        if slots > limits::MAX_GRID_SLOTS {
+        *grid_slots = grid_slots.saturating_add(slots);
+        if *grid_slots > limits::MAX_GRID_SLOTS {
             return Err(ConvertError::ResourceLimit {
                 limit: "max_grid_slots",
-                detail: format!("chart table covers {slots} grid positions"),
+                detail: format!("chart tables cover {} grid positions", *grid_slots),
             });
         }
         let cat_title = root
@@ -181,7 +184,7 @@ mod tests {
             </c:chart>"#,
         )
         .unwrap();
-        let doc = Document { blocks: chart_blocks(&chart).unwrap(), ..Document::default() };
+        let doc = Document { blocks: chart_blocks(&chart, &mut 0).unwrap(), ..Document::default() };
         let markdown = document_to_markdown(&doc);
         assert!(markdown.contains("| Week 1 | 0 | 10 |"), "{markdown}");
         assert!(markdown.contains("| Week 2 |  | 20 |"), "{markdown}");
@@ -214,7 +217,8 @@ mod tests {
                 </c:chart>"#,
             );
             let chart = parse_xml(xml.as_bytes()).unwrap();
-            let doc = Document { blocks: chart_blocks(&chart).unwrap(), ..Document::default() };
+            let doc =
+                Document { blocks: chart_blocks(&chart, &mut 0).unwrap(), ..Document::default() };
             let markdown = document_to_markdown(&doc);
             assert!(markdown.contains("| Week 1 | 12 |"), "{markdown}");
             assert!(markdown.contains("|  | 20 |"), "{markdown}");
@@ -226,7 +230,7 @@ mod tests {
     }
 
     #[test]
-    fn disjoint_sparse_series_past_the_grid_budget_fail() {
+    fn sparse_chart_tables_past_the_grid_budget_fail() {
         // Each series' one point at its own index adds a row: n series make
         // an (n + 1) x (n + 1) table, past MAX_GRID_SLOTS at 2,000.
         let series = |n: usize| -> String {
@@ -251,10 +255,20 @@ mod tests {
             )
             .unwrap()
         };
-        assert!(matches!(
-            chart_blocks(&chart(2_000)),
-            Err(crate::error::ConvertError::ResourceLimit { limit: "max_grid_slots", .. })
-        ));
-        assert!(chart_blocks(&chart(100)).is_ok());
+        let past_budget = |result: Result<Vec<crate::model::Block>, crate::error::ConvertError>| {
+            matches!(
+                result,
+                Err(crate::error::ConvertError::ResourceLimit { limit: "max_grid_slots", .. })
+            )
+        };
+        assert!(past_budget(chart_blocks(&chart(2_000), &mut 0)));
+        assert!(chart_blocks(&chart(100), &mut 0).is_ok());
+        // The budget runs across the conversion: one chart part referenced
+        // again and again (1,001 x 1,001 positions each) fails the fourth time.
+        let (repeated, mut slots) = (chart(1_000), 0);
+        for _ in 0..3 {
+            assert!(chart_blocks(&repeated, &mut slots).is_ok());
+        }
+        assert!(past_budget(chart_blocks(&repeated, &mut slots)));
     }
 }
