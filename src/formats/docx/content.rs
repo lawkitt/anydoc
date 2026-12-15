@@ -676,6 +676,17 @@ impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
                         f.instr.push_str(&child.text());
                     }
                 }
+                // A phonetic guide (`w:ruby`, run content) keeps its base
+                // text where it sits; the guide text (`w:rt`) is annotation
+                // and is left out, as XLSX leaves out `rPh`. The base holds
+                // runs and the run-level wrappers (`w:ins`, `w:del`, ...),
+                // so it is walked as paragraph content, its runs taking
+                // their own properties.
+                "ruby" => {
+                    if let Some(base) = child.find(ns::W, "rubyBase") {
+                        self.walk(base)?;
+                    }
+                }
                 _ => {}
             }
         }
