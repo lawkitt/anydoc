@@ -607,7 +607,7 @@ fn parse_graphic_frame(
         && let Some((part, bytes)) = ctx.rel_part(rid)?
     {
         match parse_xml(&bytes) {
-            Ok(root) => blocks.extend(crate::shared::drawingml::chart_blocks(&root)),
+            Ok(root) => blocks.extend(crate::shared::drawingml::chart_blocks(&root)?),
             Err(e) if e.is_fatal() => return Err(e),
             Err(e) => log::warn!("skipping corrupt chart part {part}: {e}"),
         }

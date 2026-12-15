@@ -886,7 +886,7 @@ impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
             return Ok(Vec::new());
         };
         match crate::package::xml::parse_xml(&bytes) {
-            Ok(root) => Ok(crate::shared::drawingml::chart_blocks(&root)),
+            Ok(root) => crate::shared::drawingml::chart_blocks(&root),
             Err(e) if e.is_fatal() => Err(e),
             Err(e) => {
                 log::warn!("skipping corrupt chart part {part}: {e}");

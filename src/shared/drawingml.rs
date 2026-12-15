@@ -4,13 +4,17 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::error::ConvertError;
 use crate::model::{Block, Cell, Inline, List, ListItem, Style, Table, TableKind};
+use crate::package::limits;
 use crate::package::xml::{Element, ns};
 use crate::shared::text::clean_text;
 
 /// A chart part as blocks: bold title paragraph plus a categories x series
-/// table built from the cached display strings.
-pub fn chart_blocks(root: &Element) -> Vec<Block> {
+/// table built from the cached display strings. A table past the grid budget
+/// (\MAX_GRID_SLOTS\) fails the conversion rather than allocate it: series
+/// whose points sit at different indices each add rows.
+pub fn chart_blocks(root: &Element) -> Result<Vec<Block>, ConvertError> {
     let mut blocks = Vec::new();
     let title = root
         .first_descendant(ns::CHART, "title")
@@ -71,6 +75,14 @@ pub fn chart_blocks(root: &Element) -> Vec<Block> {
         }
     }
     if !series.is_empty() && (!categories.is_empty() || !higher_labels.is_empty()) {
+        let slots = (categories.len() as u64 + higher_labels.len() as u64 + 1)
+            .saturating_mul(series.len() as u64 + 1);
+        if slots > limits::MAX_GRID_SLOTS {
+            return Err(ConvertError::ResourceLimit {
+                limit: "max_grid_slots",
+                detail: format!("chart table covers {slots} grid positions"),
+            });
+        }
         let cat_title = root
             .first_descendant(ns::CHART, "catAx")
             .and_then(|ax| ax.find(ns::CHART, "title"))
@@ -92,7 +104,7 @@ pub fn chart_blocks(root: &Element) -> Vec<Block> {
         }
         blocks.push(Block::Table(Table::from_rows(rows, 1, TableKind::Data)));
     }
-    blocks
+    Ok(blocks)
 }
 
 fn chart_points(container: &Element) -> impl Iterator<Item = (usize, String)> + '_ {
@@ -169,7 +181,7 @@ mod tests {
             </c:chart>"#,
         )
         .unwrap();
-        let doc = Document { blocks: chart_blocks(&chart), ..Document::default() };
+        let doc = Document { blocks: chart_blocks(&chart).unwrap(), ..Document::default() };
         let markdown = document_to_markdown(&doc);
         assert!(markdown.contains("| Week 1 | 0 | 10 |"), "{markdown}");
         assert!(markdown.contains("| Week 2 |  | 20 |"), "{markdown}");
@@ -202,7 +214,7 @@ mod tests {
                 </c:chart>"#,
             );
             let chart = parse_xml(xml.as_bytes()).unwrap();
-            let doc = Document { blocks: chart_blocks(&chart), ..Document::default() };
+            let doc = Document { blocks: chart_blocks(&chart).unwrap(), ..Document::default() };
             let markdown = document_to_markdown(&doc);
             assert!(markdown.contains("| Week 1 | 12 |"), "{markdown}");
             assert!(markdown.contains("|  | 20 |"), "{markdown}");
@@ -211,5 +223,38 @@ mod tests {
                 assert!(markdown.contains(&format!("| {label} |  |")), "{markdown}");
             }
         }
+    }
+
+    #[test]
+    fn disjoint_sparse_series_past_the_grid_budget_fail() {
+        // Each series' one point at its own index adds a row: n series make
+        // an (n + 1) x (n + 1) table, past MAX_GRID_SLOTS at 2,000.
+        let series = |n: usize| -> String {
+            (0..n)
+                .map(|i| {
+                    format!(
+                        r#"<c:ser><c:tx><c:v>S{i}</c:v></c:tx>
+                        <c:cat><c:strLit><c:pt idx="0"><c:v>Only</c:v></c:pt></c:strLit></c:cat>
+                        <c:val><c:numLit><c:pt idx="{i}"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser>"#
+                    )
+                })
+                .collect()
+        };
+        let chart = |n: usize| {
+            parse_xml(
+                format!(
+                    r#"<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+                    <c:plotArea><c:barChart>{}</c:barChart></c:plotArea></c:chart>"#,
+                    series(n)
+                )
+                .as_bytes(),
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            chart_blocks(&chart(2_000)),
+            Err(crate::error::ConvertError::ResourceLimit { limit: "max_grid_slots", .. })
+        ));
+        assert!(chart_blocks(&chart(100)).is_ok());
     }
 }
