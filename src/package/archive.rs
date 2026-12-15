@@ -17,6 +17,10 @@ pub struct Package<'a> {
     /// reference one part many times). Bounded by `MAX_TOTAL_BYTES`. Buffers
     /// are shared (`Rc`), so a cache hit never copies the bytes.
     cache: HashMap<String, Rc<[u8]>>,
+    /// Grid positions of the chart tables built so far, charged against
+    /// \`MAX_GRID_SLOTS\` across the whole conversion: one small chart part
+    /// can be referenced many times.
+    pub chart_grid_slots: u64,
 }
 
 impl<'a> Package<'a> {
@@ -29,7 +33,7 @@ impl<'a> Package<'a> {
                 detail: format!("archive contains {} entries", zip.len()),
             });
         }
-        Ok(Package { zip, total_read: 0, cache: HashMap::new() })
+        Ok(Package { zip, total_read: 0, cache: HashMap::new(), chart_grid_slots: 0 })
     }
 
     /// Read a part's bytes. `Ok(None)` means the part is absent (a valid
