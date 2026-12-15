@@ -261,6 +261,60 @@ mod tests {
     }
 
     #[test]
+    fn nested_markup_branches_pick_the_processed_picture() {
+        // An unsupported choice is never searched for a picture: not inside
+        // the object's preview shape, and not after the object it holds was
+        // skipped (the fallback's ordinary picture renders instead).
+        let ns = r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+            xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"
+            xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+            xmlns:x="urn:example:unsupported""#;
+        let in_shape = r#"<w:object><v:shape id="_x0000_i1025"><mc:AlternateContent>
+                <mc:Choice Requires="x"><v:imagedata r:id="rIdChoice"/></mc:Choice>
+                <mc:Fallback><v:imagedata r:id="rIdFallback"/></mc:Fallback>
+            </mc:AlternateContent></v:shape>
+            <o:OLEObject ProgID="Excel.Sheet.12" ShapeID="_x0000_i1025" r:id="rIdOle"/></w:object>"#;
+        let object_skipped = r#"<w:pict><mc:AlternateContent>
+                <mc:Choice Requires="x"><v:shape id="_x0000_i1025"><v:imagedata r:id="rIdChoice"/></v:shape>
+                    <o:OLEObject ProgID="Excel.Sheet.12" ShapeID="_x0000_i1025" r:id="rIdOle"/></mc:Choice>
+                <mc:Fallback><v:shape id="_x0000_i1026"><v:imagedata r:id="rIdFallback"/></v:shape></mc:Fallback>
+            </mc:AlternateContent></w:pict>"#;
+        let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rIdChoice" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/choice.png"/>
+            <Relationship Id="rIdFallback" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/fallback.png"/>
+            <Relationship Id="rIdOle" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="embeddings/oleObject1.bin"/>
+        </Relationships>"#;
+        for (drawing, retained) in [
+            (in_shape, &["word/embeddings/oleObject1.bin", "word/media/fallback.png"][..]),
+            (object_skipped, &["word/media/fallback.png"][..]),
+        ] {
+            let document = format!(
+                r#"<w:document {W} {ns}><w:body><w:p><w:r>{drawing}</w:r></w:p></w:body></w:document>"#
+            );
+            let bytes = docx_parts(&[
+                ("word/document.xml", &document),
+                ("word/_rels/document.xml.rels", rels),
+                ("word/media/choice.png", "choice"),
+                ("word/media/fallback.png", "fallback"),
+                ("word/embeddings/oleObject1.bin", "ole"),
+            ]);
+            let doc = parse(&bytes).unwrap();
+            let parts: Vec<&str> = doc.assets.iter().map(|a| a.origin_part.as_str()).collect();
+            assert_eq!(parts, retained, "{drawing}");
+            let fallback = doc.assets.last().unwrap().id;
+            let Block::Paragraph(inlines) = &doc.blocks[0] else { panic!("{:?}", doc.blocks) };
+            assert!(
+                matches!(
+                    &inlines[..],
+                    [Inline::Image { source: ImageSource::Asset(id), .. }] if *id == fallback
+                ),
+                "{drawing}: {inlines:?}"
+            );
+            assert_eq!(doc.source_images, Some(1), "{drawing}");
+        }
+    }
+
+    #[test]
     fn hidden_ruby_hides_a_base_that_does_not_show_itself() {
         // The ruby's run is hidden (w:vanish): a base run without its own
         // properties stays hidden and is counted; one that sets vanish off
