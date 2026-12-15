@@ -197,6 +197,29 @@ mod tests {
     const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
 
     #[test]
+    fn ruby_phonetic_guide_keeps_its_base_text() {
+        // A w:ruby (run content) keeps its base text and leaves out the
+        // pronunciation (w:rt); without a ruby branch the whole guide was
+        // dropped. A base's deleted run stays out and an inserted one in.
+        let body = r#"<w:p>
+            <w:r><w:t xml:space="preserve">Before </w:t></w:r>
+            <w:r><w:ruby>
+                <w:rubyPr><w:rubyAlign w:val="center"/></w:rubyPr>
+                <w:rt><w:r><w:t>t&#333;</w:t></w:r></w:rt>
+                <w:rubyBase><w:r><w:t>&#26481;</w:t></w:r>
+                    <w:del w:id="1" w:author="a"><w:r><w:delText>x</w:delText></w:r></w:del>
+                    <w:ins w:id="2" w:author="a"><w:r><w:rPr><w:b/></w:rPr><w:t>&#20140;</w:t></w:r></w:ins>
+                </w:rubyBase>
+            </w:ruby></w:r>
+            <w:r><w:t xml:space="preserve"> after</w:t></w:r>
+        </w:p>"#;
+        let document = format!(r#"<w:document {W}><w:body>{body}</w:body></w:document>"#);
+        let bytes = docx_parts(&[("word/document.xml", &document)]);
+        let markdown = crate::to_markdown_bytes(&bytes, crate::Format::Docx).unwrap();
+        assert_eq!(markdown, "Before 東**京** after\n");
+    }
+
+    #[test]
     fn bare_less_than_returns_an_error_instead_of_truncated_markdown() {
         for paragraph in [
             "Pump A < pump B in flow rate.",
