@@ -765,7 +765,7 @@ impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
                 .applicable(elem, ns::VML, "shape")
                 .into_iter()
                 .filter(|shape| shape_id.is_none_or(|id| shape.attr(ns::VML, "id") == Some(id)))
-                .find_map(|shape| shape.first_descendant(ns::VML, "imagedata"))
+                .find_map(|shape| self.applicable(shape, ns::VML, "imagedata").into_iter().next())
                 .and_then(|image| image.attr_qualified(ns::R, "id"));
             let preview = match preview_rel {
                 Some(rel_id) => crate::shared::assets::rel_image_source(
@@ -785,14 +785,19 @@ impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
             return Ok(());
         }
 
-        // Bitmap images: DrawingML blip or VML imagedata.
-        let image_rel = elem
-            .first_descendant(ns::A, "blip")
+        // Bitmap images: DrawingML blip or VML imagedata, of the branch
+        // processed, as above.
+        let image_rel = self
+            .applicable(elem, ns::A, "blip")
+            .into_iter()
+            .next()
             .and_then(|b| {
                 b.attr_qualified(ns::R, "embed").or_else(|| b.attr_qualified(ns::R, "link"))
             })
             .or_else(|| {
-                elem.first_descendant(ns::VML, "imagedata")
+                self.applicable(elem, ns::VML, "imagedata")
+                    .into_iter()
+                    .next()
                     .and_then(|i| i.attr_qualified(ns::R, "id"))
             });
         if let Some(rel_id) = image_rel {
