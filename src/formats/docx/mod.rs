@@ -220,6 +220,69 @@ mod tests {
     }
 
     #[test]
+    fn ole_preview_comes_from_the_processed_markup_branch() {
+        // Both branches of an mc:AlternateContent hold a shape with the
+        // object's ShapeID; the choice requires an unsupported namespace,
+        // so the fallback's preview is the one rendered and retained.
+        let document = format!(
+            r#"<w:document {W}
+                xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+                xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"
+                xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+                xmlns:x="urn:example:unsupported"><w:body><w:p><w:r><w:object>
+                <mc:AlternateContent>
+                    <mc:Choice Requires="x"><v:shape id="_x0000_i1025"><v:imagedata r:id="rIdChoice"/></v:shape></mc:Choice>
+                    <mc:Fallback><v:shape id="_x0000_i1025"><v:imagedata r:id="rIdFallback"/></v:shape></mc:Fallback>
+                </mc:AlternateContent>
+                <o:OLEObject ProgID="Excel.Sheet.12" ShapeID="_x0000_i1025" r:id="rIdOle"/>
+            </w:object></w:r></w:p></w:body></w:document>"#
+        );
+        let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rIdChoice" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/choice.png"/>
+            <Relationship Id="rIdFallback" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/fallback.png"/>
+            <Relationship Id="rIdOle" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="embeddings/oleObject1.bin"/>
+        </Relationships>"#;
+        let bytes = docx_parts(&[
+            ("word/document.xml", &document),
+            ("word/_rels/document.xml.rels", rels),
+            ("word/media/choice.png", "choice"),
+            ("word/media/fallback.png", "fallback"),
+            ("word/embeddings/oleObject1.bin", "ole"),
+        ]);
+        let doc = parse(&bytes).unwrap();
+        let parts: Vec<&str> = doc.assets.iter().map(|a| a.origin_part.as_str()).collect();
+        assert_eq!(parts, ["word/embeddings/oleObject1.bin", "word/media/fallback.png"]);
+        let Block::Paragraph(inlines) = &doc.blocks[0] else { panic!("{:?}", doc.blocks) };
+        assert!(matches!(
+            &inlines[..],
+            [Inline::Image { source: ImageSource::Asset(id), .. }] if *id == doc.assets[1].id
+        ));
+        assert_eq!(doc.source_images, Some(1));
+    }
+
+    #[test]
+    fn hidden_ruby_hides_a_base_that_does_not_show_itself() {
+        // The ruby's run is hidden (w:vanish): a base run without its own
+        // properties stays hidden and is counted; one that sets vanish off
+        // shows, and bold over the run carries into the base.
+        let body = r#"<w:p>
+            <w:r><w:t xml:space="preserve">Before </w:t></w:r>
+            <w:r><w:rPr><w:b/><w:vanish/></w:rPr><w:ruby>
+                <w:rt><w:r><w:t>t&#333;</w:t></w:r></w:rt>
+                <w:rubyBase><w:r><w:t>&#26481;</w:t></w:r>
+                    <w:r><w:rPr><w:vanish w:val="0"/></w:rPr><w:t>&#20140;</w:t></w:r>
+                </w:rubyBase>
+            </w:ruby></w:r>
+            <w:r><w:t xml:space="preserve"> after</w:t></w:r>
+        </w:p>"#;
+        let document = format!(r#"<w:document {W}><w:body>{body}</w:body></w:document>"#);
+        let bytes = docx_parts(&[("word/document.xml", &document)]);
+        let doc = parse(&bytes).unwrap();
+        assert_eq!(crate::render::markdown::document_to_markdown(&doc), "Before **京** after\n");
+        assert_eq!(doc.hidden_text_left_out, 1);
+    }
+
+    #[test]
     fn bare_less_than_returns_an_error_instead_of_truncated_markdown() {
         for paragraph in [
             "Pump A < pump B in flow rate.",

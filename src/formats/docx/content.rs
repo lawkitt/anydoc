@@ -680,11 +680,16 @@ impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
                 // text where it sits; the guide text (`w:rt`) is annotation
                 // and is left out, as XLSX leaves out `rPh`. The base holds
                 // runs and the run-level wrappers (`w:ins`, `w:del`, ...),
-                // so it is walked as paragraph content, its runs taking
-                // their own properties.
+                // so it is walked as paragraph content, its runs' properties
+                // applying over the enclosing run's: a hidden ruby run
+                // hides a base that does not show itself again.
                 "ruby" => {
                     if let Some(base) = child.find(ns::W, "rubyBase") {
-                        self.walk(base)?;
+                        let outer = (self.base, self.base_hidden);
+                        (self.base, self.base_hidden) = (style, hidden);
+                        let walked = self.walk(base);
+                        (self.base, self.base_hidden) = outer;
+                        walked?;
                     }
                 }
                 _ => {}
@@ -735,8 +740,9 @@ impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
         }
 
         // Retain the OLE payload for extraction, but render its VML preview
-        // in place when the package contains one.
-        if let Some(ole) = elem.first_descendant(ns::O_VML, "OLEObject") {
+        // in place when the package contains one. Of an `mc:AlternateContent`
+        // only the branch processed is searched, as `pictures_in` counts it.
+        if let Some(ole) = self.applicable(elem, ns::O_VML, "OLEObject").into_iter().next() {
             let prog_id = ole.attr(ns::O_VML, "ProgID").unwrap_or("object").to_string();
             let alt = if descr.trim().is_empty() {
                 format!("Embedded object: {prog_id}")
@@ -755,8 +761,9 @@ impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
                 None => None,
             };
             let shape_id = ole.attr(ns::O_VML, "ShapeID");
-            let preview_rel = elem
-                .descendants(ns::VML, "shape")
+            let preview_rel = self
+                .applicable(elem, ns::VML, "shape")
+                .into_iter()
                 .filter(|shape| shape_id.is_none_or(|id| shape.attr(ns::VML, "id") == Some(id)))
                 .find_map(|shape| shape.first_descendant(ns::VML, "imagedata"))
                 .and_then(|image| image.attr_qualified(ns::R, "id"));
@@ -818,6 +825,34 @@ impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
             self.push(Inline::Image { alt: descr, source: ImageSource::Unavailable });
         }
         Ok(())
+    }
+
+    /// The descendants of `elem` named `ns:local`, in document order,
+    /// searching only the processed branch of each `mc:AlternateContent`.
+    fn applicable<'x>(&self, elem: &'x Element, ns: &str, local: &str) -> Vec<&'x Element> {
+        fn collect<'e>(
+            walker: &InlineWalker<'_, '_, '_>,
+            elem: &'e Element,
+            ns: &str,
+            local: &str,
+            found: &mut Vec<&'e Element>,
+        ) {
+            for child in elem.child_elems() {
+                if child.is(ns::MC, "AlternateContent") {
+                    if let Some(branch) = walker.ctx.alternate_branch(child) {
+                        collect(walker, branch, ns, local, found);
+                    }
+                    continue;
+                }
+                if child.is(ns, local) {
+                    found.push(child);
+                }
+                collect(walker, child, ns, local, found);
+            }
+        }
+        let mut found = Vec::new();
+        collect(self, elem, ns, local, &mut found);
+        found
     }
 
     fn pictures_met(&self, pictures: u32) {
