@@ -22,6 +22,16 @@ fn counts_embedded_pictures_and_objects_but_not_text_or_charts() {
     assert_eq!(images_left_out("handmade-tables.docx"), 0);
 }
 
+#[test]
+fn an_object_rendered_by_its_preview_still_counts_once() {
+    // The object renders by its VML preview, and a second VML shape beside
+    // it is not its preview: one object, whose Markdown is its alt text.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/docx/handmade-ole.docx");
+    let converted = to_markdown_with(&path, Options::default()).unwrap();
+    assert_eq!(converted.markdown, "Before the object\n\nEmbedded object: Excel.Sheet.12\n");
+    assert_eq!(converted.images_left_out, 1);
+}
+
 /// A package from `(name, bytes)` parts, stored uncompressed.
 fn package(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
     use std::io::Write;
